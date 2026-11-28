@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LABEL = 'local.toronto-postcard.publisher'
+BUTTON_LABEL = 'local.toronto-postcard.buttons'
 sys.path.insert(0, str(ROOT))
 
 from toronto_postcard.configuration import load_config
@@ -40,6 +41,20 @@ def main():
     subprocess.run(['launchctl', 'bootout', domain + '/' + LABEL], capture_output=True)
     subprocess.run(['launchctl', 'bootstrap', domain, str(path)], check=True)
     print(f'Installed {LABEL} (every {interval / 60:g} minutes while this user is logged in)')
+    button_path = path.with_name(BUTTON_LABEL + '.plist')
+    if any(t.get('buttons_enabled') and t.get('enabled', True) for t in settings.get('targets', [])):
+        button_job = dict(job)
+        button_job.pop('StartInterval')
+        button_job.update(Label=BUTTON_LABEL, KeepAlive=True, ThrottleInterval=10,
+            ProgramArguments=[str(python), '-m', 'toronto_postcard.button_worker', '--config', str(config)],
+            StandardOutPath=str(logs / 'buttons.log'), StandardErrorPath=str(logs / 'buttons-error.log'))
+        button_path.write_bytes(plistlib.dumps(button_job))
+        subprocess.run(['launchctl', 'bootout', domain + '/' + BUTTON_LABEL], capture_output=True)
+        subprocess.run(['launchctl', 'bootstrap', domain, str(button_path)], check=True)
+        print('Installed button polling (outbound SSH only; no listening port)')
+    elif button_path.is_file():
+        subprocess.run(['launchctl', 'bootout', domain + '/' + BUTTON_LABEL], capture_output=True)
+        button_path.unlink()
 
 
 if __name__ == '__main__':

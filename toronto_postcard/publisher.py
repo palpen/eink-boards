@@ -1,6 +1,7 @@
 """Publish one postcard to the enabled devices; launchd schedules refreshes."""
 
 import argparse
+import base64
 import fcntl
 import hashlib
 import io
@@ -9,16 +10,18 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .configuration import load_config
-from .render import render
+from .render import render, render_tomorrow
 from .sources import atomic_json, load_calendar, load_weather
+from .controls import VERSION, decode, fields, token, timestamp, read_json
+from .transport import exchange
 
 
-def ssh_command(target, root):
+def ssh_command(target, root, control=False):
     for field in ('host', 'user'):
         if not re.fullmatch(r'[A-Za-z0-9_.:-]+', target[field]) or target[field].startswith('-'):
             raise ValueError('Unsafe SSH ' + field)
@@ -33,10 +36,27 @@ def ssh_command(target, root):
             '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=30', '-o', 'ConnectionAttempts=2',
             '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=2',
             '-o', 'UserKnownHostsFile=' + str(root / target['known_hosts_file']),
-            '-i', str(root / target['identity_file']), target['user'] + '@' + target['host'], 'receive']
+            '-i', str(root / target['control_identity_file' if control else 'identity_file']),
+            target['user'] + '@' + target['host'], 'control' if control else 'receive']
 
 
-def run(config_path, push=True):
+def _png(image):
+    stream = io.BytesIO()
+    image.save(stream, format='PNG')
+    return stream.getvalue()
+
+
+def source_stamp(state, filename, status, now, numeric=False):
+    if status not in ('live', 'cached'):
+        return None
+    value = read_json(state / filename, limit=32 * 1024 * 1024).get('fetched_at')
+    if value is None:
+        return None
+    stamp = datetime.fromtimestamp(value, now.tzinfo) if numeric else timestamp(value)
+    return stamp.isoformat()
+
+
+def run(config_path, push=True, target_names=None):
     os.umask(0o077)
     root = config_path.resolve().parent
     config = load_config(config_path)
@@ -47,14 +67,44 @@ def run(config_path, push=True):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print('Another refresh is already running', flush=True)
-            return 0
+            return 75
         now = datetime.now(ZoneInfo(config.get('timezone', 'America/Toronto')))
-        events, calendar_status = load_calendar(config, root, state, now)
+        buttons = any(t.get('buttons_enabled') and t.get('enabled', True)
+                      and (target_names is None or t['name'] in target_names) for t in config.get('targets', []))
+        if buttons and push:
+            attempts = state / 'button-fetch-attempt.json'
+            last_attempt = read_json(attempts).get('timestamp', 0)
+            if 0 <= now.timestamp() - last_attempt < 180:
+                print('Button data refresh is waiting for its cooldown', flush=True)
+                return 75
+            atomic_json(attempts, {'timestamp': now.timestamp()})
+        payloads = {} if buttons else None
+        if buttons:
+            events, calendar_status = load_calendar(config, root, state, now, payloads=payloads)
+        else:
+            events, calendar_status = load_calendar(config, root, state, now)
         weather, weather_status = load_weather(config, state, now)
         image = render(now, events, weather, calendar_status, weather_status, config.get('city', 'Toronto'))
         stream = io.BytesIO()
         image.save(stream, format='PNG')
         payload = stream.getvalue()
+        bundle_message = None
+        if buttons:
+            tomorrow_events, tomorrow_status = load_calendar(config, root, state, now,
+                                        day=now.date() + timedelta(days=1), payloads=payloads)
+            tomorrow_stamp = source_stamp(state, 'calendar-tomorrow.json', tomorrow_status, now)
+            tomorrow_image = render_tomorrow(now, tomorrow_events, tomorrow_status,
+                                           timestamp(tomorrow_stamp) if tomorrow_stamp else None)
+            info = {'timezone': config.get('timezone', 'America/Toronto'), 'calendar': calendar_status,
+                    'tomorrow_calendar': tomorrow_status, 'weather': weather_status,
+                    'calendar_fetched_at': source_stamp(state, 'calendar.json', calendar_status, now),
+                    'tomorrow_fetched_at': tomorrow_stamp,
+                    'weather_fetched_at': source_stamp(state, 'weather.json', weather_status, now, numeric=True),
+                    'publish_interval_seconds': config.get('publish_interval_seconds', 1800)}
+            bundle_message = json.dumps({'operation': 'publish', 'date': now.date().isoformat(),
+                'generated_at': now.isoformat(), 'info': info,
+                'images': {'today': base64.b64encode(payload).decode('ascii'),
+                           'tomorrow': base64.b64encode(_png(tomorrow_image)).decode('ascii')}}).encode()
         digest = hashlib.sha256(payload).hexdigest()
         (state / 'latest.png.tmp').write_bytes(payload)
         (state / 'latest.png.tmp').replace(state / 'latest.png')
@@ -65,16 +115,27 @@ def run(config_path, push=True):
         delivered = json.loads(delivered_file.read_text()) if delivered_file.is_file() else {}
         for target in config.get('targets', []):
             name = target['name']
+            if target_names is not None and name not in target_names:
+                continue
             delivery_key = '|'.join([name, target['host'], target['user'], str(target.get('port', 22))])
             result = {'name': name}
             if not target.get('enabled', True):
                 result['status'] = 'disabled'
             elif not push:
                 result['status'] = 'preview-only'
-            elif delivered.get(delivery_key) == digest:
+            elif delivered.get(delivery_key) == digest and not target.get('buttons_enabled'):
                 result['status'] = 'unchanged'
             else:
                 try:
+                    if target.get('buttons_enabled'):
+                        ack = decode(exchange(ssh_command(target, root, control=True), bundle_message))
+                        fields(ack, ('version', 'status', 'bundle_id'))
+                        if type(ack['version']) is not int or ack['version'] != VERSION or ack['status'] != 'cached':
+                            raise ValueError('Image bundle was not acknowledged')
+                        token(ack['bundle_id'])
+                        result.update(status='cached', bundle_id=ack['bundle_id'])
+                        status['targets'].append(result)
+                        continue
                     command = ssh_command(target, root)
                     response = subprocess.run(command, input=payload, capture_output=True, timeout=110, check=True)
                     ack = json.loads(response.stdout)

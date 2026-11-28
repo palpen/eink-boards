@@ -18,6 +18,8 @@ Calendar parsing has a 30-second deadline on the Unix main thread and accepts at
 
 ## Dependencies and updates
 
+The optional [button integration](BUTTONS.md) uses a separate restricted forced-command key and keeps all connections initiated by the Mac. Its control command accepts only bounded cache/poll messages and never evaluates client commands or paths. The original image-only key remains unchanged. Two validated view images and source timestamps are cached privately on the Pi; current and previous bundles are retained. The non-root GPIO service has no IP socket access. Incoming SSH data is still untrusted: both sides validate schemas, restrict actions, cap payload/reply sizes and durations, and enforce refresh limits. Enabling buttons requires administrator installation on the Pi followed by an authenticated listener-heartbeat check on the Mac.
+
 Use `requirements.lock.txt` with `pip --require-hashes`; the lock records exact publisher versions and hashes from PyPI. Use pip 26.2.1 or newer. CI runs synthetic behavior/security tests and a known-vulnerability audit without deployment credentials. Dependabot reviews publisher and GitHub Action updates. Review and test updates before installing them.
 
 The Pi uses separately installed Python, Pillow, Inky, OS libraries, and an SSH server. Publisher dependency checks do not audit or upgrade those components, firewall rules, router forwarding, or SSH server settings. Keep them supported and patched. A source review and known-vulnerability scan cannot establish that an entire network has no exploitable weaknesses.
