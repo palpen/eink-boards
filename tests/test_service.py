@@ -262,6 +262,53 @@ class PublishingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_config({'targets': [dict(self.target('bad'), enabled='false')]})
 
+    def test_migration_requires_fresh_ack_from_replacement_job(self):
+        for result in ('unchanged', 'displayed'):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory).resolve()
+                root = home / 'eink-boards'
+                (root / '.venv/bin').mkdir(parents=True)
+                (root / '.venv/bin/python').touch()
+                (root / 'config.json').write_text(json.dumps({'targets': [self.target('board')]}))
+                link = root.with_name('eink-calendar-weather-board')
+                link.symlink_to(root)
+                agents = home / 'Library/LaunchAgents'
+                agents.mkdir(parents=True)
+                legacy = agents / (installer.LEGACY_LABEL + '.plist')
+                legacy.write_bytes(plistlib.dumps({'Label': installer.LEGACY_LABEL,
+                    'ProgramArguments': [str(link / '.venv/bin/python'), '-m',
+                                         'toronto_postcard.publisher', '--config', str(link / 'config.json')]}))
+                log = home / 'Library/Logs/eink-boards/publisher.log'
+                log.parent.mkdir(parents=True)
+                def record(status):
+                    return json.dumps({'targets': [{'name': 'board', 'status': status}]}) + '\n'
+                log.write_text(record('displayed'))
+                old_service = f'gui/{os.getuid()}/{installer.LEGACY_LABEL}'
+
+                def launchctl(args, **kwargs):
+                    if args[1] == 'bootstrap':
+                        self.assertTrue(legacy.exists() and link.is_symlink())
+                        with log.open('a') as stream:
+                            stream.write(record(result))
+                    if args[1:] == ['bootout', old_service]:
+                        self.assertEqual(result, 'displayed')
+                        self.assertTrue(link.is_symlink())
+                    return subprocess.CompletedProcess(args, 0)
+
+                with patch.object(installer, 'ROOT', root), patch.object(Path, 'home', return_value=home), \
+                     patch.object(installer.subprocess, 'run', side_effect=launchctl) as calls, \
+                     patch.object(installer.time, 'monotonic', side_effect=[0, 1, 9999]), \
+                     patch('sys.stdout', new_callable=io.StringIO):
+                    if result == 'displayed':
+                        installer.main()
+                        calls.assert_any_call(['launchctl', 'bootout', old_service], check=True)
+                    else:
+                        with self.assertRaisesRegex(SystemExit, 'No confirmed delivery'):
+                            installer.main()
+                self.assertEqual(legacy.exists(), result != 'displayed')
+                self.assertEqual(link.is_symlink(), result != 'displayed')
+                self.assertEqual((agents / (installer.LABEL + '.plist')).exists(), result == 'displayed')
+
     def test_installer_uses_saved_schedule(self):
         for interval in (1800, 3600):
             with self.subTest(interval=interval), tempfile.TemporaryDirectory() as directory:
@@ -284,7 +331,7 @@ class PublishingTests(unittest.TestCase):
                     self.assertEqual(job['ProgramArguments'][-1], str(root / 'config.json'))
                     self.assertEqual(job['WorkingDirectory'], str(home))
                     self.assertEqual(job['EnvironmentVariables']['PYTHONPATH'], str(root))
-                    self.assertEqual(job['StandardOutPath'], str(home / 'Library/Logs/toronto-postcard/publisher.log'))
+                    self.assertEqual(job['StandardOutPath'], str(home / 'Library/Logs/eink-boards/publisher.log'))
                     self.assertEqual(launchctl.call_args.args[0][1], 'bootstrap')
                 finally:
                     os.umask(original_umask)
