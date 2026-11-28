@@ -124,8 +124,11 @@ def _parse_ics(payload, day, zone, owner_email):
     return events
 
 
-def load_calendar(config, root, state, now):
-    cache = state / "calendar.json"
+def load_calendar(config, root, state, now, day=None, payloads=None):
+    day = day or now.date()
+    if day not in (now.date(), now.date() + timedelta(days=1)):
+        raise ValueError('Only today and tomorrow can be requested')
+    cache = state / ('calendar.json' if day == now.date() else 'calendar-tomorrow.json')
     feeds = config.get("calendar_feeds", [])
     zone = ZoneInfo(config["timezone"])
     configured, combined = bool(feeds), []
@@ -138,11 +141,18 @@ def load_calendar(config, root, state, now):
         try:
             for feed in feeds:
                 url = (root / feed["url_file"]).read_text().strip()
-                combined += parse_ics(get_https(url), now.date(), zone, feed.get("owner_email", ""))
+                if payloads is None:
+                    payload = get_https(url)
+                else:
+                    key = feed['url_file']
+                    if key not in payloads:
+                        payloads[key] = get_https(url)
+                    payload = payloads[key]
+                combined += parse_ics(payload, day, zone, feed.get("owner_email", ""))
                 if len(combined) > MAX_CALENDAR_EVENTS:
                     raise ValueError("Combined calendars contain too many events")
             combined = list({event.uid: event for event in combined}.values())
-            atomic_json(cache, {"date": now.date().isoformat(), "fetched_at": now.isoformat(),
+            atomic_json(cache, {"date": day.isoformat(), "fetched_at": now.isoformat(),
                                 "events": [event.to_dict() for event in combined]})
             return combined, "live"
         except Exception as exc:
@@ -151,10 +161,10 @@ def load_calendar(config, root, state, now):
     if cache.is_file():
         data = json.loads(cache.read_text())
         age = now.timestamp() - datetime.fromisoformat(data["fetched_at"]).timestamp()
-        if data["date"] == now.date().isoformat() and 0 <= age <= config.get("calendar_cache_max_seconds", 86400):
+        if data["date"] == day.isoformat() and 0 <= age <= config.get("calendar_cache_max_seconds", 86400):
             return [Event.from_dict(e) for e in data["events"]], "cached"
     bootstrap = state / "calendar-bootstrap.json"
-    if not configured and bootstrap.is_file():
+    if not configured and day == now.date() and bootstrap.is_file():
         data = json.loads(bootstrap.read_text())
         if data["date"] == now.date().isoformat():
             return [Event.from_dict(e) for e in data["events"]], "snapshot"

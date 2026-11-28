@@ -19,7 +19,9 @@
       "user": "pi",
       "port": 22,
       "identity_file": ".secrets/pi-display",
-      "known_hosts_file": ".secrets/pi-known-hosts"
+      "known_hosts_file": ".secrets/pi-known-hosts",
+      "buttons_enabled": false,
+      "control_identity_file": ".secrets/desk-display-control"
     }
   ]
 }

@@ -1,12 +1,13 @@
 """Native 600 x 448 Toronto postcard, using the Inky color indices directly."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
 from .model import agenda
+from .quotes import quote_for_day
 
 BLACK, WHITE, GREEN, BLUE, RED, YELLOW, ORANGE = range(7)
 COLORS = [(0, 0, 0), (255, 255, 255), (0, 120, 60), (0, 72, 160),
@@ -18,6 +19,7 @@ FONT_FILES = {
     'bold': (MAC / 'Arial Bold.ttf', LINUX / 'DejaVuSans-Bold.ttf'),
     'rounded': (MAC / 'Arial Rounded Bold.ttf', LINUX / 'DejaVuSans-Bold.ttf'),
     'serif': (MAC / 'Georgia Bold.ttf', LINUX / 'DejaVuSerif-Bold.ttf'),
+    'quote': (MAC / 'Georgia.ttf', LINUX / 'DejaVuSerif.ttf'),
     'mono': (MAC / 'Courier New Bold.ttf', LINUX / 'DejaVuSansMono-Bold.ttf'),
 }
 
@@ -169,6 +171,25 @@ def degrees(value):
     return '—' if value is None else str(round(value)) + '°'
 
 
+def draw_quote(c, quote, top, available):
+    """Fit the complete quote and attribution inside only the timed-event area."""
+    value = '“' + quote.text + '”'
+    width = 247
+    for size in range(22, 16, -1):
+        lines = wrap(value, width, 'quote', size, limit=12)
+        line_height = size + 6
+        block_height = len(lines) * line_height + 30
+        if ' '.join(lines) == value and block_height <= available - 24:
+            break
+    else:
+        raise ValueError('Quote does not fit the timed-event area')
+    y = top + (available - block_height) // 2
+    for line in lines:
+        c.text(321, y, line, size, 'quote')
+        y += line_height
+    c.text(321, y + 12, '— ' + quote.author, 14, color=BLUE, width=width)
+
+
 def render(now, events, weather, calendar_status='live', weather_status='live', city='Toronto'):
     c = Canvas()
     c.text(24, 25, city, 31, 'serif', BLUE, 241)
@@ -215,14 +236,9 @@ def render(now, events, weather, calendar_status='live', weather_status='live', 
     row_height = min(73, available // max(1, len(visible)))
     if not visible:
         if calendar_status == 'unavailable':
-            message = 'Calendar unavailable'
-        elif any(not event.all_day for event in events):
-            message = 'No more events today'
+            c.text(313, top + 15, 'Calendar unavailable', 20, 'rounded', width=263)
         else:
-            message = 'No events scheduled today'
-        c.text(313, top + 15, message, 20, 'rounded', width=263)
-        if calendar_status != 'unavailable':
-            c.text(313, top + 51, 'Enjoy the open space.', 17, width=263)
+            draw_quote(c, quote_for_day(now.date()), top, available)
     for index, event in enumerate(visible):
         y = top + index * row_height
         selected = highlighted is not None and event.uid == highlighted.uid
@@ -245,10 +261,107 @@ def render(now, events, weather, calendar_status='live', weather_status='live', 
         c.text(493, 413, f'+{hidden_count} more', 12, width=83)
     warnings = []
     if calendar_status == 'snapshot': warnings.append('Calendar snapshot')
+    elif calendar_status == 'cached': warnings.append('Calendar cached')
     elif calendar_status == 'unavailable': warnings.append('Calendar offline')
     if weather_status != 'live': warnings.append('Weather ' + weather_status)
     if warnings:
         c.text(313, 413, ' · '.join(warnings), 11, width=170)
     footer = 'Last refresh ' + now.strftime('%d %b %Y, %H:%M')
+    c.text(576 - font('sans', 11).getlength(footer), 429, footer, 11)
+    return c.image
+
+
+def render_tomorrow(now, events, calendar_status='live', fetched_at=None):
+    """Full-width agenda; actual fetch time stays separate from the displayed day."""
+    c = Canvas()
+    day = now.date() + timedelta(days=1)
+    c.text(24, 25, 'Tomorrow', 29, 'rounded', BLUE)
+    label = day.strftime('%A') + f' · {day.day} ' + day.strftime('%B %Y')
+    c.text(576 - font('sans', 15).getlength(label), 35, label, 15)
+    c.line(24, 76, 576, 76, BLUE, 2)
+    ordered = sorted(events, key=lambda e: (e.start.timestamp(), e.end.timestamp(), e.uid))
+    all_day = [e for e in ordered if e.all_day]
+    timed = [e for e in ordered if not e.all_day]
+    y = 94
+    for event in all_day[:2]:
+        c.text(24, y, 'ALL DAY', 11, 'bold', GREEN)
+        c.text(97, y - 2, event.title, 16, width=479)
+        y += 23
+    if len(all_day) > 2:
+        c.text(24, y, f'+{len(all_day) - 2} all-day events', 12, color=GREEN)
+        y += 20
+    if calendar_status == 'unavailable':
+        c.text(24, 195, 'Calendar unavailable', 25, 'rounded', RED, 552)
+        c.text(24, 239, "Tomorrow's calendar could not be loaded.", 17, width=552)
+    elif not timed:
+        c.text(24, max(y + 35, 190), 'No timed events scheduled' if all_day else 'No events scheduled',
+               25, 'rounded', width=552)
+    else:
+        row_height = min(74, (403 - y) // min(len(timed), 4))
+        for index, event in enumerate(timed[:4]):
+            top = y + index * row_height
+            start = event.start.strftime('%H:%M') if event.start.date() == day else 'Earlier'
+            end = event.end.strftime('%H:%M') + ('+' if event.end.date() > day else '')
+            c.text(24, top + 5, start + '–' + end, 13, width=99)
+            lines = wrap(event.title, 432, 'bold', 18, limit=2)
+            for line_index, line in enumerate(lines):
+                c.text(144, top + 2 + line_index * 21, line, 18, 'bold', width=432)
+            if len(lines) == 1 and event.location and row_height >= 58:
+                c.text(144, top + 29, event.location, 13, width=432)
+            if index < min(len(timed), 4) - 1:
+                c.line(24, top + row_height - 7, 576, top + row_height - 7)
+        if len(timed) > 4:
+            c.text(496, 405, f'+{len(timed) - 4} more', 12, width=80)
+    warning = {'cached': 'Calendar cached', 'snapshot': 'Calendar snapshot', 'unavailable': 'Calendar offline'}.get(calendar_status)
+    if warning:
+        c.text(24, 406, warning, 11, color=RED if calendar_status == 'unavailable' else BLUE, width=300)
+    c.text(24, 429, 'C · Back to today', 11, color=BLUE)
+    stamp = fetched_at or now
+    footer = 'Last refresh ' + stamp.strftime('%d %b %Y, %H:%M') if calendar_status != 'unavailable' else 'No calendar data available'
+    c.text(576 - font('sans', 11).getlength(footer), 429, footer, 11)
+    return c.image
+
+
+def render_status(now, info, last_update=None, last_seen=None):
+    """Render recorded timestamps; a status redraw is not a new calendar fetch."""
+    c = Canvas()
+    c.text(24, 25, 'Display status', 29, 'rounded', BLUE)
+    label = now.strftime('%A') + f' · {now.day} ' + now.strftime('%B')
+    c.text(576 - font('sans', 15).getlength(label), 35, label, 15)
+    c.line(24, 76, 576, 76, BLUE, 2)
+    c.text(24, 97, 'Last successful postcard update', 14)
+    if last_update:
+        c.text(24, 127, f'{last_update.day} ' + last_update.strftime('%B %Y'), 30, 'rounded')
+        c.text(24, 169, last_update.strftime('%H:%M'), 23)
+    else:
+        c.text(24, 132, 'No recorded update', 25, 'rounded')
+    reachable = last_seen is not None and 0 <= (now - last_seen).total_seconds() <= 60
+    values = [('Mac mini', 'Reachable' if reachable else 'Unavailable', GREEN if reachable else RED)]
+    for key, title in (('calendar', 'Calendar'), ('weather', 'Weather')):
+        status = info.get(key, 'unavailable')
+        stamp = info.get(key + '_fetched_at')
+        try:
+            stamp = datetime.fromisoformat(stamp).astimezone(now.tzinfo) if stamp else None
+        except (ValueError, TypeError):
+            stamp = None
+        value = 'Unavailable'
+        if status in ('live', 'cached') and stamp:
+            value = ('Fetched ' if status == 'live' else 'Cached · ') + stamp.strftime('%d %b, %H:%M')
+        elif status == 'snapshot':
+            value = 'Calendar snapshot'
+        values.append((title, value, BLACK))
+    interval = info.get('publish_interval_seconds', 1800)
+    values.append(('Automatic refresh', f'Every {interval / 60:g} minutes', BLACK))
+    for index, (title, value, color) in enumerate(values):
+        y = 225 + index * 43
+        c.text(24, y, title, 16)
+        c.text(576 - font('sans', 15).getlength(value), y + 1, value, 15, color=color)
+        if index == 0 and last_seen:
+            label = ('Checked ' if reachable else 'Last seen ') + last_seen.strftime('%d %b, %H:%M')
+            c.text(576 - font('sans', 11).getlength(label), y + 19, label, 11, color=color)
+        if index < 3:
+            c.line(24, y + 35, 576, y + 35)
+    c.text(24, 429, 'A · Refresh   C · Today', 11, color=BLUE)
+    footer = 'Status as of ' + now.strftime('%d %b, %H:%M')
     c.text(576 - font('sans', 11).getlength(footer), 429, footer, 11)
     return c.image

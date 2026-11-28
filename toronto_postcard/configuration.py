@@ -25,6 +25,14 @@ def validate_config(config):
         names.add(name)
         if type(target.get('enabled', True)) is not bool:
             raise ValueError('Device enabled must be true or false')
+        if type(target.get('buttons_enabled', False)) is not bool:
+            raise ValueError('Device buttons_enabled must be true or false')
+        if target.get('buttons_enabled'):
+            control_key = target.get('control_identity_file')
+            if not isinstance(control_key, str) or not control_key.strip():
+                raise ValueError('Buttons need a dedicated control_identity_file')
+            if control_key == target.get('identity_file'):
+                raise ValueError('Button control must use a separate SSH key')
         for field in ('host', 'user'):
             value = target.get(field, '')
             if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]+', value) or value.startswith('-'):
