@@ -8,17 +8,17 @@ The publisher fetches configured calendar feeds over HTTPS with certificate veri
 
 ## Connection restrictions
 
-Each display needs its own dedicated SSH key and independently verified pinned host key. The documented `restrict,command=...` authorized-key entry confines the display key to the receiver and disables terminal access and forwarding. The publisher ignores ambient SSH configuration and existing multiplexed sessions, and disables agent/X11 forwarding and local commands. Do not substitute an administrator key or weaken host-key checking.
+Each display has a dedicated delivery key and an independently verified, pinned SSH host key. The `restrict,command=...` authorized-key entry confines the delivery key to the receiver and disables terminal access and forwarding. The publisher ignores ambient SSH configuration and existing multiplexed sessions, and disables agent/X11 forwarding and local commands. [Set up the restricted receiver](PI-RECOVERY.md#4-restore-the-display-receiver)
 
 The receiver reads at most 1 MiB with a 30-second upload deadline and accepts only indexed seven-color, 600 × 448 PNGs. It ignores client-supplied commands, shares a refresh lock, and enforces the panel cooldown. Possession of a display key still permits submitting replacement images and attempting denial of service; protect and revoke it like a credential. The receiver uses the existing SSH service and opens no additional network listener. Keep SSH on a trusted network or private VPN rather than forwarding it from the public internet.
+
+Button-enabled targets use a second restricted key for their control protocol. The button guide covers its permitted operations, validation limits and retention of calendar images. [Button security and data flow](BUTTONS.md#security-and-data-flow)
 
 The optional calendar setup form binds only to `127.0.0.1`, checks its random session route, Host, and Origin, limits request sizes and read time, and uses SSH to save the credential. It exits after saving. Its destination must be an absolute file path inside `.secrets/` without dot segments. Use a trusted administrator SSH alias for setup and stop the form if abandoning a session.
 
 Calendar parsing has a 30-second deadline on the Unix main thread and accepts at most 16384 input event entries per feed, including history, and 4096 expanded events for the display day per feed and across combined feeds. Titles and locations are bounded to 2048 characters, and rendering truncates text efficiently. Recurrence expansion occurs inside the calendar library before the expanded count is checked; these limits do not provide a hard memory sandbox for malicious feeds. Configure feeds you trust and keep calendar invitations under your control.
 
 ## Dependencies and updates
-
-The optional [button integration](BUTTONS.md) uses a separate restricted forced-command key and keeps all connections initiated by the Mac. Its control command accepts only bounded cache/poll messages and never evaluates client commands or paths. The original image-only key remains unchanged. Two validated view images and source timestamps are cached privately on the Pi; current and previous bundles are retained. The non-root GPIO service has no IP socket access. Incoming SSH data is still untrusted: both sides validate schemas, restrict actions, cap payload/reply sizes and durations, and enforce refresh limits. Enabling buttons requires administrator installation on the Pi followed by an authenticated listener-heartbeat check on the Mac.
 
 Use `requirements.lock.txt` with `pip --require-hashes`; the lock records exact publisher versions and hashes from PyPI. Use pip 26.2.1 or newer. CI runs synthetic behavior/security tests and a known-vulnerability audit without deployment credentials. Dependabot reviews publisher and GitHub Action updates. Review and test updates before installing them.
 

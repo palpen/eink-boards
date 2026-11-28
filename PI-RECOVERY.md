@@ -1,8 +1,8 @@
 # Reboot or rebuild a Raspberry Pi display
 
-Use a **reboot** for a working board that needs a restart. Use a **fresh installation** when replacing its card, recovering a broken OS, or setting up another Pi. Reinstalling erases the selected card. The Mac keeps publishing for the other boards.
+For a working board, use the reboot instructions below. For a new or replacement card, follow steps 1–5, skipping the backup for a blank card. Imaging erases the selected card. The Mac keeps publishing to other displays.
 
-This guide uses the fictional hostname `kitchen-frame`. Give each Pi its own name, administrator key, display key, and publisher target. Commands labelled **Mac** run from the publisher’s project folder. Commands labelled **Pi** run in its administrator shell.
+The examples use hostname `kitchen-frame` and administrator `boardadmin`. Substitute your chosen names throughout, including in the SSH shortcut. **Mac** commands run in the publisher checkout. **Pi** commands run in the board’s administrator shell.
 
 ## Reboot a working board
 
@@ -47,27 +47,50 @@ Wait for a valid checksum. Run `hdiutil attach -readonly -nomount "$backup"`, in
 
 ## 2. Write Raspberry Pi OS and configure access
 
-1. On the Mac, set the board name in this shell and create an administrator key for it. On a rebuild, reuse its existing administrator key if you still control it. Keep the private key on the Mac.
-   ```sh
-   board=kitchen-frame
-   ssh-keygen -t ed25519 -f "$HOME/.ssh/$board-admin" -C "$board admin"
-   ```
-2. Open Raspberry Pi Imager. Select the **actual hardware model** and the intended removable card. The tested Raspberry Pi Zero W v1.1 with the 5.7-inch Inky Impression uses **Raspberry Pi OS Lite (32-bit), Trixie**. Select a compatible OS for other hardware.
-3. In OS customisation, set a unique hostname such as `kitchen-frame`, your timezone and Wi-Fi country, and the **current** Wi-Fi name and password. The original Zero W needs a **2.4 GHz** network that allows communication with the publisher Mac.
-4. Create the administrator account `boardadmin` and save its password in your password manager for `sudo`. Enable SSH with public-key authentication and select **this board’s** `~/.ssh/kitchen-frame-admin.pub`. Leave the separate display-delivery key for step 4.
-5. Write the card and let Imager verify it. For a Zero W, insert the card with power disconnected and use the outer micro-USB port marked **PWR IN**. If you have no console, prepare the host-key export below **before the first boot**.
+**Mac** — set the hostname in your shell. Use an administrator key for setup and a separate restricted display key for unattended publishing. The commands below create missing keys and reuse existing keys when rebuilding the same board. Keep both private keys on the publisher Mac.
 
-[Official Raspberry Pi Imager instructions](https://www.raspberrypi.com/documentation/computers/getting-started.html#install-using-imager)
+```sh
+board=kitchen-frame
+mkdir -p -m 700 "$HOME/.ssh" .secrets
+test -e "$HOME/.ssh/$board-admin" ||
+  ssh-keygen -t ed25519 -f "$HOME/.ssh/$board-admin" -C "$board admin"
+test -e ".secrets/$board-display" ||
+  ssh-keygen -t ed25519 -N '' -f ".secrets/$board-display" -C "$board image delivery"
+```
+
+Select the actual Pi model and intended removable card. The tested Zero W v1.1 and 5.7-inch Inky Impression use **Raspberry Pi OS Lite (32-bit), Trixie**. Set the hostname, administrator username and password, timezone, Wi-Fi country, network name and password. The original Zero W needs a **2.4 GHz** network that permits connections from the Mac. Enable key-only SSH for the administrator using `~/.ssh/kitchen-frame-admin.pub` (substitute your board name). Save the administrator password for `sudo`.
+
+**Choose one method in step 3 before writing the card.** For a stock image, apply these settings in Raspberry Pi Imager. For a personalized image, include them during image preparation. At first boot, insert the safely ejected card in the unpowered Pi. Use the Zero W’s outer micro-USB port marked **PWR IN**. [Raspberry Pi Imager instructions](https://www.raspberrypi.com/documentation/computers/getting-started.html#install-using-imager)
 
 ## 3. Verify the new Pi’s identity and save an SSH shortcut
 
-A fresh OS generates a new SSH host key. A reused hostname or a matching router entry alone cannot verify that key.
+The SSH host key identifies the Pi to the Mac. Each method below produces a verified public key in `~/.ssh/$board-known-hosts.new` for the shared SSH shortcut.
 
-**With a local console**, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the Pi. On the Mac, save the candidate public key with `ssh-keyscan -t ed25519 "$board.local" > "$HOME/.ssh/$board-known-hosts.new"`. Compare its fingerprint using `ssh-keygen -lf "$HOME/.ssh/$board-known-hosts.new"`. Only continue if the fingerprints match.
+### Personalized image for one card insertion
 
-**Without a monitor**, use Trixie’s first-boot configuration to return the public key on the physical card:
+This option requires preparing a board-specific image yourself in a Linux VM or an offline editor that can write ext4. Keep the resulting image private to this installation.
 
-1. Reinsert the newly imaged card in the Mac. In the `bootfs` volume, open `user-data` with a plain-text editor. Preserve the existing Imager configuration. Append the following item **inside the existing** `runcmd:` list, aligned with its other items. If the list is absent, create it. Add `power_state` at the top level, only once.
+1. Generate a unique Ed25519 **host** key pair for this installation. Save its public key on the Mac in `$HOME/.ssh/$board-known-hosts.new` as one line containing `<board>.local ssh-ed25519 <public-key-data>`.
+2. Place the host private and public keys at `/etc/ssh/ssh_host_ed25519_key` and `/etc/ssh/ssh_host_ed25519_key.pub` in the image. Set ownership to `root:root` and modes to `0600` and `0644`, respectively. In the clean image, set `ssh_deletekeys: false` in `/etc/cloud/cloud.cfg.d/99-board-host-key.cfg`. The October 2026 Trixie image also ships `regenerate_ssh_host_keys.service`. For this per-board image, mask that unit in the mounted Linux root with `systemctl --root="$rootfs" mask regenerate_ssh_host_keys.service`, where `rootfs` is the guest root mount point. Check that the installed key’s fingerprint matches the Mac pin before flashing. [Cloud-init SSH configuration](https://docs.cloud-init.io/en/latest/reference/modules.html#ssh)
+3. Configure first boot with the settings from step 2 and leave the Pi running for SSH. For an unattended Inky installation, also stage `receiver/receive.py`, the display **public** key and a first-boot installer for the interfaces, packages and restricted account in step 4. Enable administrator SSH independently so you can diagnose installer errors. [Raspberry Pi OS first-boot configuration](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/)
+4. Flash and verify the image, move the card to the Pi and power it on. Continue at [Save the SSH shortcut](#save-the-ssh-shortcut). You can also install the receiver later over SSH with the card in place.
+
+### Stock image with a local console
+
+Write and verify the image, then boot the Pi. At its console, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. On the Mac, collect the candidate key and print its fingerprint.
+
+```sh
+ssh-keyscan -t ed25519 "$board.local" > "$HOME/.ssh/$board-known-hosts.new" &&
+  ssh-keygen -lf "$HOME/.ssh/$board-known-hosts.new"
+```
+
+Compare the fingerprints. If they match, continue at [Save the SSH shortcut](#save-the-ssh-shortcut).
+
+### Stock image without a monitor
+
+The Pi exports its public host key to the card and requests a one-time shutdown. Return the card to the Mac after this first boot to collect the key.
+
+1. Write and verify the stock image. Before starting the Pi, open `user-data` on the card’s `bootfs` volume on the Mac (reconnect the reader if Imager ejected it). Preserve the existing Imager configuration. Append the following item **inside the existing** `runcmd:` list, aligned with its other items. If the list is absent, create it. Add `power_state` at the top level, only once.
    ```yaml
    runcmd:
      # Keep existing entries here, including SSH enablement.
@@ -77,13 +100,15 @@ A fresh OS generates a new SSH host key. A reused hostname or a matching router 
      delay: now
      condition: [test, -s, /boot/firmware/board-host.pub]
    ```
-2. Eject the card, start the Pi and allow first boot to finish and shut down. Disconnect power and return the card to the Mac. Read the **public** key from the physical card:
+2. Eject the card, start the Pi and allow first boot to finish and shut down. Disconnect power and return the card to the Mac. Read the **public** key from the physical card.
    ```sh
    ssh-keygen -lf /Volumes/bootfs/board-host.pub &&
      awk -v host="$board.local" '$1=="ssh-ed25519" {print host, $1, $2}' \
        /Volumes/bootfs/board-host.pub > "$HOME/.ssh/$board-known-hosts.new"
    ```
-   If the file is missing, check first-boot setup before proceeding. Eject the card and power the Pi back on. The cloud-init power-off action runs once per instance. [Raspberry Pi cloud-init guide](https://www.raspberrypi.com/news/cloud-init-on-raspberry-pi-os/) · [cloud-init power control](https://docs.cloud-init.io/en/latest/reference/modules.html#power-state-change)
+   If the file is missing, check first-boot setup before proceeding. Eject the card and power the Pi back on. The cloud-init power-off action runs once per instance. [cloud-init power control](https://docs.cloud-init.io/en/latest/reference/modules.html#power-state-change)
+
+### Save the SSH shortcut
 
 **Mac** — after verifying the new key, save it. Keep any previous pin with the old board’s backup if you may roll back.
 
@@ -104,19 +129,21 @@ Host kitchen-frame
     UserKnownHostsFile ~/.ssh/kitchen-frame-known-hosts
 ```
 
-Test with `ssh "$board" 'whoami; hostname; systemctl is-active ssh'`. On first boot, Wi-Fi and the hostname can appear before SSH accepts connections. Allow several minutes and check `cloud-init status --wait` after connecting.
+Test the shortcut from the Mac. Expect your chosen account and hostname, an active SSH service, and completed first-boot configuration. Wi-Fi and name resolution can become available a few minutes before SSH.
+
+```sh
+ssh "$board" 'whoami; hostname; uptime -s; systemctl is-active ssh; cloud-init status --wait --long'
+```
 
 ## 4. Restore the display receiver
 
-These instructions cover the **600 × 448 Inky Impression 5.7-inch** image receiver. Set up each new board from its own account and keys. Optional button controls use a different installer and runtime.
+Use these instructions for the **600 × 448 Inky Impression 5.7-inch**. If your personalized image already installed the receiver, display key and driver, go directly to [Check the panel](#check-the-panel). The [optional button installer](BUTTONS.md#installation) requires the older owner-managed setup with system Python.
 
-**Mac** — from this repository, create a dedicated display key on first setup. On a rebuild reuse that board’s existing restricted key if appropriate. Transfer only the receiver and public key through the verified administrator connection.
+**Mac** — transfer the receiver and display public key through the verified administrator connection.
 
 ```sh
-mkdir -p .secrets
-ssh-keygen -t ed25519 -N '' -f ".secrets/$board-display" -C "$board image delivery"
-scp receiver/receive.py "$board:receive.py"
-scp ".secrets/$board-display.pub" "$board:display.pub"
+scp receiver/receive.py "${board}:receive.py"
+scp ".secrets/$board-display.pub" "${board}:display.pub"
 ssh "$board"
 ```
 
@@ -135,7 +162,7 @@ sudo python3 -m venv --system-site-packages /opt/eink-board/venv
 sudo /opt/eink-board/venv/bin/pip install 'gpiodevice==0.1.0' 'inky==2.7.0'
 ```
 
-On the **fresh OS**, create the unprivileged display account and give its key only the receiver command. The administrator key remains separate. On an existing installation, preserve its authorized keys and add only the intended restricted entry.
+On the **fresh OS**, create the unprivileged display account and restrict its key to running the receiver. These commands create a new authorized-keys file. If updating an existing receiver, preserve its other authorized keys.
 
 ```sh
 sudo useradd --user-group --create-home --groups gpio,spi,i2c --shell /bin/sh einkdisplay
@@ -145,10 +172,12 @@ sudo install -m 600 -o einkdisplay -g einkdisplay ~/display-authorized-key /home
 sudo reboot
 ```
 
-**Mac** — reconnect after startup and check the actual driver and panel. Expect `inky.inky_uc8159 (600, 448)`.
+### Check the panel
+
+**Mac** — after startup, check the driver and panel as the display account. Expect `inky.inky_uc8159 (600, 448)`.
 
 ```sh
-ssh "$board" "/opt/eink-board/venv/bin/python -c 'from inky.auto import auto; d=auto(); print(type(d).__module__, d.resolution)'"
+ssh -t "$board" "sudo -u einkdisplay -H /opt/eink-board/venv/bin/python -c 'from inky.auto import auto; d=auto(); print(type(d).__module__, d.resolution)'"
 ```
 
 [Pimoroni Inky driver and hardware setup](https://github.com/pimoroni/inky)
@@ -162,7 +191,7 @@ install -m 600 "$HOME/.ssh/$board-known-hosts" ".secrets/$board-known-hosts"
 .venv/bin/python -m toronto_postcard.devices --config config.json list
 ```
 
-For a **new display**, add one target:
+For a **new display**, add one target.
 
 ```sh
 .venv/bin/python -m toronto_postcard.devices --config config.json add \
@@ -172,16 +201,17 @@ For a **new display**, add one target:
 
 For a **rebuilt display**, edit only its existing target in private `config.json`. Keep its display label, set the new hostname, user and key paths as above, and leave button polling disabled for this image-only setup. The target label can differ from the Pi’s hostname.
 
-```sh
-launchctl kickstart "gui/$(id -u)/local.toronto-postcard.publisher"
-tail -f "$HOME/Library/Logs/toronto-postcard/publisher.log"
-```
-
-Wait for a **new timestamp** and the intended target. `displayed` with a refresh duration means the receiver completed the panel update. `unchanged` means the image was skipped; wait for a changed postcard to confirm a hardware refresh. Press Control-C to stop watching the log. Check the next scheduled update as well.
+Run the scheduled job from the Mac and watch the publisher log. For the first hardware check, wait for a fresh `displayed` result with a refresh duration for this target. If the result is `unchanged`, wait for the next changed postcard. Check the next scheduled delivery as well. [Publisher commands and log](README.md#operations)
 
 ## When a Pi disappears
 
 - **No router entry** — check power, the current 2.4 GHz network credentials, and whether first boot has finished. Intermittent green LED activity on a Zero W can be normal during startup.
-- **Router sees the Pi** — on the Mac, try `dns-sd -G v4v6 "$board.local"` (Control-C to stop), then `nc -vz "$board.local" 22`. A refused connection means the address answered but SSH was unavailable at that moment. A timeout has several possible causes.
+- **Router sees the Pi** — on the Mac, try `dns-sd -G v4v6 "$board.local"` (Control-C to stop), then `nc -vz "$board.local" 22`. If the name fails to resolve, set `address` to the board’s current IP from the router and use the SSH shortcut below. `HostKeyAlias` keeps the check against the pinned hostname.
+
+  ```sh
+  ssh -o "HostName=$address" -o "HostKeyAlias=$board.local" "$board"
+  ```
+
+  A refused connection means the address answered while SSH was unavailable. A timeout leaves the cause open.
 - **SSH works, display is stale** — check the publisher’s latest target result, the virtual-environment interpreter in the forced command, and the panel detection test above. The receiver has a three-minute refresh cooldown.
 - **Repeated outages** — on the Pi, use `sudo journalctl --list-boots` and, if retained, `sudo journalctl -k -b -1` to look for wireless, storage or power errors around the failure. `vcgencmd get_throttled` reports flags for the current boot. A successful reboot or refresh alone cannot establish what caused an earlier freeze.
