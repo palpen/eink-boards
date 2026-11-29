@@ -70,13 +70,13 @@ On recent macOS versions, allow **Python** under **System Settings → Privacy &
 
 ## Prepare a new Pi
 
-Follow the [Pi installation and recovery guide](PI-RECOVERY.md) from card preparation through the first panel refresh. For headless setup, the stock-image procedure returns the card to the Mac once to collect the Pi’s SSH host key. To leave the card in the Pi after first insertion, you can prepare a private image with its own host key. This is a manual procedure. [Single-insertion setup](PI-RECOVERY.md#personalized-image-for-one-card-insertion)
+Use Raspberry Pi Imager to write the official **Raspberry Pi OS Lite (32-bit)** image for the Zero W, configure Wi-Fi, and enable SSH with the public key you’ll use to administer the Pi from your Mac. Log in over SSH and run `hostname` to confirm you reached the intended board. Let `cloud-init status --wait` finish on the Pi before rebooting or shutting it down. [Install the OS and log in over SSH](PI-RECOVERY.md#install-the-os-and-log-in-over-ssh)
 
 ### Lessons from a Pi Zero W that failed on its second boot
 
 Imager verified the write, and the Pi joined Wi-Fi and exported its SSH host key on first boot. After the second power-up, SSH was unreachable. A read-only comparison with the original image found a damaged `kernel.img` and misplaced blocks in both `bootfs/cmdline.txt` and Linux’s `/var/lib/dpkg`. The cause and timing of the corruption remain unknown.
 
-- **Qualify suspect media before reuse.** Back up the card. On an empty volume spanning the card, run `f3write`, safely eject and reinsert, then run `f3read`. Repeat a failure with a known-good reader. [F3 usage guide](https://fight-flash-fraud.readthedocs.io/en/latest/usage.html)
+- **Reserve the full-card write test for suspect media.** If the card has an installation you want to preserve or diagnose, verify a whole-card backup on another disk before erasing it. Use a single empty volume spanning the card. The small `bootfs` partition covers only part of it. Give `f3write` the mount path of the empty volume so it fills that volume. Safely eject and reinsert the card, confirm its mount path, and run `f3read` there. If it reports errors, repeat with a known-good reader before installing the OS. [F3 usage guide](https://fight-flash-fraud.readthedocs.io/en/latest/usage.html)
 - **Check what survived the write.** When checking suspect media after reinsertion or collecting the stock image’s host key, compare `bootfs/kernel.img` with the same file in the exact image written. Confirm `cmdline.txt` is one readable line containing `root=`. First boot can change the root partition ID.
 - **Verify the next boot over SSH.** Use the pinned host key to check the hostname, boot time, SSH service and cloud-init status. LED activity alone cannot confirm shutdown. If boot files are damaged, preserve the card, inspect both partitions read-only and rebuild on tested media. [Pi connection troubleshooting](PI-RECOVERY.md#when-a-pi-disappears)
 
