@@ -7,14 +7,25 @@ import re
 DEFAULT_BOARD = 'toronto-postcard'
 LITERARY_CLOCK = 'literary-clock'
 BOARDS = (DEFAULT_BOARD, LITERARY_CLOCK)
+MIN_PUBLISH_INTERVAL = 180
+
+
+def publisher_interval(config, board=None):
+    return config.get('publisher_intervals_seconds', {}).get(
+        board, config.get('publish_interval_seconds', 1800))
 
 
 def validate_config(config):
     if not isinstance(config, dict):
         raise ValueError('Configuration must be an object')
     interval = config.get('publish_interval_seconds', 1800)
-    if type(interval) is not int or interval < 180:
+    if type(interval) is not int or interval < MIN_PUBLISH_INTERVAL:
         raise ValueError('publish_interval_seconds must be an integer of at least 180 seconds')
+    intervals = config.get('publisher_intervals_seconds', {})
+    if not isinstance(intervals, dict) or any(board not in BOARDS for board in intervals):
+        raise ValueError('publisher_intervals_seconds must be an object keyed by board name')
+    if any(type(value) is not int or value < MIN_PUBLISH_INTERVAL for value in intervals.values()):
+        raise ValueError('Each publisher interval must be an integer of at least 180 seconds')
     targets = config.get('targets', [])
     if not isinstance(targets, list):
         raise ValueError('targets must be a list')

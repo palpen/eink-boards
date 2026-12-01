@@ -5,6 +5,7 @@
   "longitude": -79.3832,
   "state_dir": ".state",
   "publish_interval_seconds": 1800,
+  "publisher_intervals_seconds": {},
   "calendar_feeds": [
     {"name": "Personal", "url_file": ".secrets/personal-calendar-url", "owner_email": ""}
   ],

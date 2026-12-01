@@ -196,6 +196,57 @@ class PublishingTests(unittest.TestCase):
         return {'name': name, 'host': name + '.local', 'user': 'pi', 'enabled': enabled,
                 'identity_file': '.secrets/' + name, 'known_hosts_file': '.secrets/' + name + '-hosts'}
 
+    def test_board_scopes_deliver_to_different_targets_and_isolate_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'config.json'
+            config.write_text(json.dumps({'targets': [self.target('postcard'),
+                dict(self.target('clock'), board='literary-clock')],
+                'publisher_intervals_seconds': {'literary-clock': 300}}))
+            state = root / '.state'
+            state.mkdir()
+            with (state / 'publisher.lock').open('w') as lock:
+                publisher.fcntl.flock(lock, publisher.fcntl.LOCK_EX | publisher.fcntl.LOCK_NB)
+                with patch.object(publisher, 'load_calendar') as calendar, \
+                     patch.object(publisher, 'load_weather') as weather, \
+                     patch.object(publisher.subprocess, 'run') as ssh, \
+                     patch('sys.stdout', new_callable=io.StringIO):
+                    ssh.side_effect = lambda args, **kw: subprocess.CompletedProcess(args, 0,
+                        json.dumps({'status': 'displayed', 'sha256': hashlib.sha256(kw['input']).hexdigest()}).encode())
+                    self.assertEqual(publisher.run(config, board_scope='literary-clock'), 0)
+                    self.assertIn('pi@clock.local', ssh.call_args.args[0])
+                    calendar.assert_not_called()
+                    weather.assert_not_called()
+                    self.assertFalse((state / 'status.json').exists())
+                    clock_status = state / 'publishers/literary-clock/status.json'
+                    self.assertEqual([t['name'] for t in json.loads(clock_status.read_text())['targets']], ['clock'])
+            with patch.object(publisher, 'load_calendar', return_value=([], 'unavailable')), \
+                 patch.object(publisher, 'load_weather', return_value=(None, 'unavailable')), \
+                 patch.object(publisher, 'render_literary_clock') as clock, \
+                 patch('sys.stdout', new_callable=io.StringIO):
+                self.assertEqual(publisher.run(config, push=False, board_scope='toronto-postcard'), 0)
+                clock.assert_not_called()
+                self.assertEqual([t['name'] for t in json.loads((state / 'status.json').read_text())['targets']], ['postcard'])
+
+    def test_empty_scheduled_scope_does_not_render_or_send(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.json'
+            config.write_text(json.dumps({'targets': [self.target('postcard')]}))
+            with patch.object(publisher, 'render_literary_clock') as clock, \
+                 patch.object(publisher, 'load_calendar') as calendar, \
+                 patch.object(publisher.subprocess, 'run') as ssh, \
+                 patch('sys.stdout', new_callable=io.StringIO):
+                self.assertEqual(publisher.run(config, board_scope='literary-clock'), 0)
+                clock.assert_not_called()
+                calendar.assert_not_called()
+                ssh.assert_not_called()
+
+    def test_rejects_bad_publisher_intervals(self):
+        for value in (None, [], {'wrong': 300}, {'literary-clock': 179},
+                      {'literary-clock': True}, {'literary-clock': '300'}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_config({'publisher_intervals_seconds': value})
+
     def test_offline_and_paused_devices_do_not_stop_other_deliveries(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -335,6 +386,60 @@ class PublishingTests(unittest.TestCase):
                     self.assertEqual(launchctl.call_args.args[0][1], 'bootstrap')
                 finally:
                     os.umask(original_umask)
+
+
+class IndependentInstallTests(unittest.TestCase):
+    def test_split_install_rollback_and_restore_one_schedule(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / '.venv/bin').mkdir(parents=True)
+            (root / '.venv/bin/python').touch()
+            home = root / 'home'
+            agents = home / 'Library/LaunchAgents'
+            agents.mkdir(parents=True)
+            config = root / 'config.json'
+            primary = installer.LABEL
+            secondary = primary + '.literary-clock'
+            active = {}
+            fail_secondary = False
+
+            def launchctl(args, **kwargs):
+                verb, label = args[1], args[-1].split('/')[-1]
+                if verb == 'print':
+                    return subprocess.CompletedProcess(args, 0 if label in active else 113, b'', b'')
+                if verb == 'bootout':
+                    active.pop(label, None)
+                if verb == 'bootstrap':
+                    job = plistlib.loads(Path(args[-1]).read_bytes())
+                    if job['Label'] == secondary and fail_secondary:
+                        raise subprocess.CalledProcessError(5, args)
+                    active[job['Label']] = job
+                return subprocess.CompletedProcess(args, 0, b'', b'')
+
+            with patch.object(installer, 'ROOT', root), patch.object(Path, 'home', return_value=home), \
+                 patch.object(installer.subprocess, 'run', side_effect=launchctl), \
+                 patch('sys.stdout', new_callable=io.StringIO):
+                config.write_text('{}')
+                installer.main()
+                before = active[primary]
+                config.write_text(json.dumps({'publish_interval_seconds': 900,
+                    'publisher_intervals_seconds': {'literary-clock': 300}}))
+                fail_secondary = True
+                with self.assertRaises(subprocess.CalledProcessError):
+                    installer.main()
+                self.assertEqual(active, {primary: before})
+                self.assertFalse((agents / (secondary + '.plist')).exists())
+                fail_secondary = False
+                installer.main()
+                self.assertEqual(active[primary]['StartInterval'], 900)
+                self.assertEqual(active[primary]['ProgramArguments'][-2:], ['--board', 'toronto-postcard'])
+                self.assertEqual(active[secondary]['StartInterval'], 300)
+                self.assertEqual(active[secondary]['ProgramArguments'][-2:], ['--board', 'literary-clock'])
+                self.assertNotEqual(active[primary]['StandardOutPath'], active[secondary]['StandardOutPath'])
+                config.write_text('{}')
+                installer.main()
+                self.assertEqual(active, {primary: before})
+                self.assertFalse((agents / (secondary + '.plist')).exists())
 
 
 if __name__ == '__main__':

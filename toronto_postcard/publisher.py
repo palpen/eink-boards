@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .configuration import DEFAULT_BOARD, LITERARY_CLOCK, load_config
+from .configuration import BOARDS, DEFAULT_BOARD, publisher_interval, load_config
 from .literary_clock import render_literary_clock
 from .render import render, render_tomorrow
 from .sources import atomic_json, load_calendar, load_weather
@@ -78,7 +78,7 @@ def _postcard(config, root, state, now, buttons):
                 'calendar_fetched_at': source_stamp(state, 'calendar.json', calendar_status, now),
                 'tomorrow_fetched_at': tomorrow_stamp,
                 'weather_fetched_at': source_stamp(state, 'weather.json', weather_status, now, numeric=True),
-                'publish_interval_seconds': config.get('publish_interval_seconds', 1800)}
+                'publish_interval_seconds': publisher_interval(config, DEFAULT_BOARD)}
         bundle_message = json.dumps({'operation': 'publish', 'date': now.date().isoformat(),
             'generated_at': now.isoformat(), 'info': info,
             'images': {'today': base64.b64encode(payload).decode('ascii'),
@@ -94,11 +94,19 @@ def _save_preview(state, name, payload):
     temporary.replace(state / (name + '.png'))
 
 
-def run(config_path, push=True, target_names=None):
+def run(config_path, push=True, target_names=None, *, board_scope=None):
     os.umask(0o077)
     root = config_path.resolve().parent
     config = load_config(config_path)
     state = root / config.get('state_dir', '.state')
+    if board_scope is not None and board_scope not in BOARDS:
+        raise ValueError('Unknown publisher board')
+    if board_scope not in (None, DEFAULT_BOARD):
+        state = state / 'publishers' / board_scope
+    selected = [t for t in config.get('targets', [])
+                if (target_names is None or t['name'] in target_names)
+                and (board_scope is None or t.get('board', DEFAULT_BOARD) == board_scope)]
+    enabled = [t for t in selected if t.get('enabled', True)]
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (state / 'publisher.lock').open('w') as lock:
         try:
@@ -107,8 +115,7 @@ def run(config_path, push=True, target_names=None):
             print('Another refresh is already running', flush=True)
             return 75
         now = datetime.now(ZoneInfo(config.get('timezone', 'America/Toronto')))
-        buttons = any(t.get('buttons_enabled') and t.get('enabled', True)
-                      and (target_names is None or t['name'] in target_names) for t in config.get('targets', []))
+        buttons = any(t.get('buttons_enabled') for t in enabled)
         if buttons and push:
             attempts = state / 'button-fetch-attempt.json'
             last_attempt = read_json(attempts).get('timestamp', 0)
@@ -116,14 +123,11 @@ def run(config_path, push=True, target_names=None):
                 print('Button data refresh is waiting for its cooldown', flush=True)
                 return 75
             atomic_json(attempts, {'timestamp': now.timestamp()})
-        selected = [t for t in config.get('targets', [])
-                    if target_names is None or t['name'] in target_names]
-        enabled = [t for t in selected if t.get('enabled', True)]
         boards = dict.fromkeys(t.get('board', DEFAULT_BOARD) for t in enabled)
         # Preserve the original default preview even on a fresh no-device setup,
         # but never fetch private feeds for a literary-only run.
         if not push and not boards:
-            boards[DEFAULT_BOARD] = None
+            boards[board_scope or DEFAULT_BOARD] = None
         frames, errors = {}, {}
         status = {'last_run': now.isoformat(), 'calendar': 'not-used', 'weather': 'not-used',
                   'event_count': 0, 'targets': [], 'boards': {}}
@@ -148,7 +152,10 @@ def run(config_path, push=True, target_names=None):
             status['image_sha256'] = primary[1]
         failures = 0
         delivered_file = state / 'delivered.json'
-        delivered = json.loads(delivered_file.read_text()) if delivered_file.is_file() else {}
+        # A display can change layouts. With isolated publisher state, only the
+        # receiver knows which frame is on it; never skip based on an old local hash.
+        use_local_cache = board_scope is None and not config.get('publisher_intervals_seconds')
+        delivered = json.loads(delivered_file.read_text()) if use_local_cache and delivered_file.is_file() else {}
         for target in selected:
             name = target['name']
             board = target.get('board', DEFAULT_BOARD)
@@ -180,8 +187,9 @@ def run(config_path, push=True, target_names=None):
                     ack = json.loads(response.stdout)
                     if ack.get('status') not in ('displayed', 'unchanged') or ack.get('sha256') != digest:
                         raise ValueError('Receiver did not acknowledge this image')
-                    delivered[delivery_key] = digest
-                    atomic_json(delivered_file, delivered)
+                    if use_local_cache:
+                        delivered[delivery_key] = digest
+                        atomic_json(delivered_file, delivered)
                     result['status'] = ack['status']
                     result['refresh_seconds'] = ack.get('refresh_seconds')
                 except Exception as exc:
@@ -212,13 +220,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path)
     parser.add_argument('--preview-only', action='store_true')
+    parser.add_argument('--board', choices=BOARDS, help='Only run the publisher for this layout')
     parser.add_argument('--literary-preview', type=Path, metavar='PNG',
                         help='Write an offline literary-clock PNG without loading config or sending to a Pi')
     parser.add_argument('--at', metavar='ISO_DATETIME',
                         help='Timezone-aware preview time, e.g. 2026-11-30T18:00:00-05:00')
     args = parser.parse_args()
-    if args.literary_preview and (args.config or args.preview_only):
-        parser.error('--literary-preview cannot be combined with --config or --preview-only')
+    if args.literary_preview and (args.config or args.preview_only or args.board):
+        parser.error('--literary-preview cannot be combined with --config, --preview-only or --board')
     if not args.literary_preview and (not args.config or args.at):
         parser.error('use --config for publishing, or --literary-preview with optional --at')
     try:
@@ -228,7 +237,7 @@ def main():
             args.literary_preview.write_bytes(_png(render_literary_clock(now)))
             print(args.literary_preview)
             return 0
-        return run(args.config, not args.preview_only)
+        return run(args.config, not args.preview_only, board_scope=args.board)
     except Exception as exc:
         print('Publisher failed: ' + type(exc).__name__, file=sys.stderr, flush=True)
         return 1

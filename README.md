@@ -37,7 +37,7 @@ To switch one display on the publisher Mac, substitute its name from the first c
 .venv/bin/python -m toronto_postcard.devices --config config.json set-board desk-display literary-clock
 ```
 
-Use `set-board desk-display toronto-postcard` to switch it back. The existing LaunchAgent picks up this choice on the next run, with no Pi reinstall or additional service. The default schedule is 30 minutes; the panel enforces a three-minute refresh cooldown, so this is not a minute-by-minute clock. The literary layout currently uses normal image delivery and does not support the postcard’s Today/Tomorrow buttons. The private corpus, `data/literary-clock-local.json`, is excluded from Git so third-party excerpts are not published with the code. It is a JSON array ordered from 00:00 to 23:59; each row has `minute`, `before`, `time_words`, `after`, `author`, `book`, and an HTTPS `source`. Catalog sources include [LitClock](https://github.com/kapoorankush/litclock/blob/master/NOTICE.md) and [Literature Clock](https://github.com/cdmoro/literature-clock/blob/main/THIRD_PARTY_NOTICES.md), with targeted replacements from book editions and publisher previews. The compilation license does not clear every included book excerpt for redistribution. Keep the corpus and its rendered frames private. It does not use the commercial Author Clock database.
+Use `set-board desk-display toronto-postcard` to switch it back. The scheduled publisher picks up the choice on its next run, with no Pi reinstall. The default schedule is 30 minutes; the panel enforces a three-minute refresh cooldown, so this is not a minute-by-minute clock. The literary layout currently uses normal image delivery and does not support the postcard’s Today/Tomorrow buttons. The private corpus, `data/literary-clock-local.json`, is excluded from Git so third-party excerpts are not published with the code. It is a JSON array ordered from 00:00 to 23:59; each row has `minute`, `before`, `time_words`, `after`, `author`, `book`, and an HTTPS `source`. Catalog sources include [LitClock](https://github.com/kapoorankush/litclock/blob/master/NOTICE.md) and [Literature Clock](https://github.com/cdmoro/literature-clock/blob/main/THIRD_PARTY_NOTICES.md), with targeted replacements from book editions and publisher previews. The compilation license does not clear every included book excerpt for redistribution. Keep the corpus and its rendered frames private. It does not use the commercial Author Clock database.
 
 The publisher renders once per layout. Calendar and weather are fetched only if a selected enabled display uses the postcard; an error building one layout does not prevent delivery of the other. Previews are saved in the configured state directory as `toronto-postcard.png` and `literary-clock.png` when rendered. The existing `latest.png` favors the postcard when both are selected.
 
@@ -102,6 +102,30 @@ Use the configured target name when managing devices from the publisher checkout
 Target changes in `config.json` take effect on the next run. When changing a target’s address, add the new host or IP to its known-hosts file using its verified public key. See the [example configuration](config.example.json) for target fields and the [registration instructions](PI-RECOVERY.md#5-connect-the-mac-publisher-and-verify-a-real-refresh) to add a Pi.
 
 `publish_interval_seconds` sets the launchd schedule (default 1800, minimum 180). Rerun `.venv/bin/python scripts/install_mac.py` after changing the interval. `weather_refresh_seconds` independently controls weather cache reuse and defaults to 1800.
+
+### Run publishers on independent schedules
+
+In the same `config.json`, set `board` on each target and add these top-level settings, for example:
+
+```json
+{
+  "publish_interval_seconds": 1800,
+  "publisher_intervals_seconds": {
+    "toronto-postcard": 1800,
+    "literary-clock": 300
+  }
+}
+```
+
+A nonempty `publisher_intervals_seconds` creates a separate LaunchAgent for each layout, with the global interval as the fallback for any layout not listed. Each job reads the current targets and publishes only to its own enabled displays. Each interval must be an integer of at least 180 seconds; use 300 seconds or more for the Literary Clock to leave room for the panel cooldown. A job with no enabled targets does not fetch sources or deliver anything. The jobs can run simultaneously: they have separate locks, status, and previews. The postcard keeps `.state/status.json` and `publisher.log` for existing controls. Literary Clock uses `.state/publishers/literary-clock/status.json` and `publisher-literary-clock.log`. Paths under `.state` follow your configured `state_dir`.
+
+```sh
+.venv/bin/python scripts/install_mac.py --dry-run
+.venv/bin/python scripts/install_mac.py
+.venv/bin/python -m toronto_postcard.publisher --config config.json --board literary-clock --preview-only
+```
+
+The dry run lists planned jobs without installing or refreshing anything. Omit `--preview-only` to publish that layout once. Use `local.eink-boards.publisher.literary-clock` for `launchctl print`, `kickstart`, or `bootout` on the Literary Clock job. To restore one shared schedule, remove `publisher_intervals_seconds` (or set it to `{}`) and rerun the installer. Finish any migration from the old checkout on one shared schedule first.
 
 ## Operations
 
