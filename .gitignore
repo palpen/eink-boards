@@ -15,3 +15,6 @@ __pycache__/
 build/
 dist/
 *.log
+
+# Personal-use Literary Clock corpus; third-party excerpts are not repo content.
+/data/literary-clock-local.json

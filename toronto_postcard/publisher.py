@@ -1,4 +1,4 @@
-"""Publish one postcard to the enabled devices; launchd schedules refreshes."""
+"""Publish each enabled device’s selected board; launchd schedules refreshes."""
 
 import argparse
 import base64
@@ -14,7 +14,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .configuration import load_config
+from .configuration import DEFAULT_BOARD, LITERARY_CLOCK, load_config
+from .literary_clock import render_literary_clock
 from .render import render, render_tomorrow
 from .sources import atomic_json, load_calendar, load_weather
 from .controls import VERSION, decode, fields, token, timestamp, read_json
@@ -56,6 +57,43 @@ def source_stamp(state, filename, status, now, numeric=False):
     return stamp.isoformat()
 
 
+def _postcard(config, root, state, now, buttons):
+    payloads = {} if buttons else None
+    if buttons:
+        events, calendar_status = load_calendar(config, root, state, now, payloads=payloads)
+    else:
+        events, calendar_status = load_calendar(config, root, state, now)
+    weather, weather_status = load_weather(config, state, now)
+    image = render(now, events, weather, calendar_status, weather_status, config.get('city', 'Toronto'))
+    payload = _png(image)
+    bundle_message = None
+    if buttons:
+        tomorrow_events, tomorrow_status = load_calendar(config, root, state, now,
+                                    day=now.date() + timedelta(days=1), payloads=payloads)
+        tomorrow_stamp = source_stamp(state, 'calendar-tomorrow.json', tomorrow_status, now)
+        tomorrow_image = render_tomorrow(now, tomorrow_events, tomorrow_status,
+                                       timestamp(tomorrow_stamp) if tomorrow_stamp else None)
+        info = {'timezone': config.get('timezone', 'America/Toronto'), 'calendar': calendar_status,
+                'tomorrow_calendar': tomorrow_status, 'weather': weather_status,
+                'calendar_fetched_at': source_stamp(state, 'calendar.json', calendar_status, now),
+                'tomorrow_fetched_at': tomorrow_stamp,
+                'weather_fetched_at': source_stamp(state, 'weather.json', weather_status, now, numeric=True),
+                'publish_interval_seconds': config.get('publish_interval_seconds', 1800)}
+        bundle_message = json.dumps({'operation': 'publish', 'date': now.date().isoformat(),
+            'generated_at': now.isoformat(), 'info': info,
+            'images': {'today': base64.b64encode(payload).decode('ascii'),
+                       'tomorrow': base64.b64encode(_png(tomorrow_image)).decode('ascii')}}).encode()
+    return payload, bundle_message, {
+        'calendar': calendar_status, 'weather': weather_status, 'event_count': len(events),
+    }
+
+
+def _save_preview(state, name, payload):
+    temporary = state / (name + '.png.tmp')
+    temporary.write_bytes(payload)
+    temporary.replace(state / (name + '.png'))
+
+
 def run(config_path, push=True, target_names=None):
     os.umask(0o077)
     root = config_path.resolve().parent
@@ -78,49 +116,50 @@ def run(config_path, push=True, target_names=None):
                 print('Button data refresh is waiting for its cooldown', flush=True)
                 return 75
             atomic_json(attempts, {'timestamp': now.timestamp()})
-        payloads = {} if buttons else None
-        if buttons:
-            events, calendar_status = load_calendar(config, root, state, now, payloads=payloads)
-        else:
-            events, calendar_status = load_calendar(config, root, state, now)
-        weather, weather_status = load_weather(config, state, now)
-        image = render(now, events, weather, calendar_status, weather_status, config.get('city', 'Toronto'))
-        stream = io.BytesIO()
-        image.save(stream, format='PNG')
-        payload = stream.getvalue()
+        selected = [t for t in config.get('targets', [])
+                    if target_names is None or t['name'] in target_names]
+        enabled = [t for t in selected if t.get('enabled', True)]
+        boards = dict.fromkeys(t.get('board', DEFAULT_BOARD) for t in enabled)
+        # Preserve the original default preview even on a fresh no-device setup,
+        # but never fetch private feeds for a literary-only run.
+        if not push and not boards:
+            boards[DEFAULT_BOARD] = None
+        frames, errors = {}, {}
+        status = {'last_run': now.isoformat(), 'calendar': 'not-used', 'weather': 'not-used',
+                  'event_count': 0, 'targets': [], 'boards': {}}
         bundle_message = None
-        if buttons:
-            tomorrow_events, tomorrow_status = load_calendar(config, root, state, now,
-                                        day=now.date() + timedelta(days=1), payloads=payloads)
-            tomorrow_stamp = source_stamp(state, 'calendar-tomorrow.json', tomorrow_status, now)
-            tomorrow_image = render_tomorrow(now, tomorrow_events, tomorrow_status,
-                                           timestamp(tomorrow_stamp) if tomorrow_stamp else None)
-            info = {'timezone': config.get('timezone', 'America/Toronto'), 'calendar': calendar_status,
-                    'tomorrow_calendar': tomorrow_status, 'weather': weather_status,
-                    'calendar_fetched_at': source_stamp(state, 'calendar.json', calendar_status, now),
-                    'tomorrow_fetched_at': tomorrow_stamp,
-                    'weather_fetched_at': source_stamp(state, 'weather.json', weather_status, now, numeric=True),
-                    'publish_interval_seconds': config.get('publish_interval_seconds', 1800)}
-            bundle_message = json.dumps({'operation': 'publish', 'date': now.date().isoformat(),
-                'generated_at': now.isoformat(), 'info': info,
-                'images': {'today': base64.b64encode(payload).decode('ascii'),
-                           'tomorrow': base64.b64encode(_png(tomorrow_image)).decode('ascii')}}).encode()
-        digest = hashlib.sha256(payload).hexdigest()
-        (state / 'latest.png.tmp').write_bytes(payload)
-        (state / 'latest.png.tmp').replace(state / 'latest.png')
-        status = {'last_run': now.isoformat(), 'calendar': calendar_status, 'weather': weather_status,
-                  'event_count': len(events), 'image_sha256': digest, 'targets': []}
+        for board in boards:
+            try:
+                if board == DEFAULT_BOARD:
+                    payload, bundle_message, postcard_status = _postcard(config, root, state, now, buttons)
+                    status.update(postcard_status)
+                else:
+                    payload = _png(render_literary_clock(now))
+                digest = hashlib.sha256(payload).hexdigest()
+                _save_preview(state, board, payload)
+                frames[board] = payload, digest
+                status['boards'][board] = {'image_sha256': digest, 'preview': board + '.png'}
+            except Exception as exc:
+                errors[board] = type(exc).__name__
+                status['boards'][board] = {'error': errors[board]}
+        primary = frames.get(DEFAULT_BOARD) or next(iter(frames.values()), None)
+        if primary:
+            _save_preview(state, 'latest', primary[0])
+            status['image_sha256'] = primary[1]
         failures = 0
         delivered_file = state / 'delivered.json'
         delivered = json.loads(delivered_file.read_text()) if delivered_file.is_file() else {}
-        for target in config.get('targets', []):
+        for target in selected:
             name = target['name']
-            if target_names is not None and name not in target_names:
-                continue
+            board = target.get('board', DEFAULT_BOARD)
             delivery_key = '|'.join([name, target['host'], target['user'], str(target.get('port', 22))])
-            result = {'name': name}
+            result = {'name': name, 'board': board}
+            payload, digest = frames.get(board, (None, None))
             if not target.get('enabled', True):
                 result['status'] = 'disabled'
+            elif board in errors:
+                result.update(status='error', error=errors[board])
+                failures += 1
             elif not push:
                 result['status'] = 'preview-only'
             elif delivered.get(delivery_key) == digest and not target.get('buttons_enabled'):
@@ -166,15 +205,29 @@ def run(config_path, push=True, target_names=None):
             status['targets'].append(result)
         atomic_json(state / 'status.json', status)
         print(json.dumps(status), flush=True)
-        return 1 if failures else 0
+        return 1 if failures or errors else 0
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, required=True)
+    parser.add_argument('--config', type=Path)
     parser.add_argument('--preview-only', action='store_true')
+    parser.add_argument('--literary-preview', type=Path, metavar='PNG',
+                        help='Write an offline literary-clock PNG without loading config or sending to a Pi')
+    parser.add_argument('--at', metavar='ISO_DATETIME',
+                        help='Timezone-aware preview time, e.g. 2026-11-30T18:00:00-05:00')
     args = parser.parse_args()
+    if args.literary_preview and (args.config or args.preview_only):
+        parser.error('--literary-preview cannot be combined with --config or --preview-only')
+    if not args.literary_preview and (not args.config or args.at):
+        parser.error('use --config for publishing, or --literary-preview with optional --at')
     try:
+        if args.literary_preview:
+            now = (datetime.fromisoformat(args.at) if args.at else
+                   datetime.now(ZoneInfo('America/Toronto')))
+            args.literary_preview.write_bytes(_png(render_literary_clock(now)))
+            print(args.literary_preview)
+            return 0
         return run(args.config, not args.preview_only)
     except Exception as exc:
         print('Publisher failed: ' + type(exc).__name__, file=sys.stderr, flush=True)

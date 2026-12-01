@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from .configuration import load_config, validate_config
+from .configuration import BOARDS, DEFAULT_BOARD, load_config, validate_config
 from .sources import atomic_json
 
 
@@ -19,12 +19,15 @@ def main(argv=None):
     add.add_argument('--port', type=int, default=22)
     add.add_argument('--identity-file', required=True)
     add.add_argument('--known-hosts-file', required=True)
+    add.add_argument('--board', choices=BOARDS, default=DEFAULT_BOARD)
     add.add_argument('--disabled', action='store_true')
-    for command in ('enable', 'disable', 'set-host'):
+    for command in ('enable', 'disable', 'set-host', 'set-board'):
         child = commands.add_parser(command)
         child.add_argument('name')
         if command == 'set-host':
             child.add_argument('host')
+        if command == 'set-board':
+            child.add_argument('board', choices=BOARDS)
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
@@ -32,20 +35,22 @@ def main(argv=None):
         if args.command == 'list':
             for target in targets:
                 state = 'enabled' if target.get('enabled', True) else 'paused'
-                print(f"{target['name']}: {state} ({target['user']}@{target['host']}:{target.get('port', 22)})")
+                print(f"{target['name']}: {state} ({target['user']}@{target['host']}:{target.get('port', 22)}; {target.get('board', DEFAULT_BOARD)})")
             if not targets:
                 print('No devices registered')
             return 0
         if args.command == 'add':
             targets.append({'name': args.name, 'host': args.host, 'user': args.user, 'port': args.port,
                             'identity_file': args.identity_file, 'known_hosts_file': args.known_hosts_file,
-                            'enabled': not args.disabled})
+                            'enabled': not args.disabled, 'board': args.board})
         else:
             target = next((target for target in targets if target['name'] == args.name), None)
             if target is None:
                 raise ValueError('No device has that name')
             if args.command == 'set-host':
                 target['host'] = args.host
+            elif args.command == 'set-board':
+                target['board'] = args.board
             else:
                 target['enabled'] = args.command == 'enable'
         validate_config(config)

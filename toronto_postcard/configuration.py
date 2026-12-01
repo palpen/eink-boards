@@ -4,6 +4,11 @@ import json
 import re
 
 
+DEFAULT_BOARD = 'toronto-postcard'
+LITERARY_CLOCK = 'literary-clock'
+BOARDS = (DEFAULT_BOARD, LITERARY_CLOCK)
+
+
 def validate_config(config):
     if not isinstance(config, dict):
         raise ValueError('Configuration must be an object')
@@ -27,7 +32,11 @@ def validate_config(config):
             raise ValueError('Device enabled must be true or false')
         if type(target.get('buttons_enabled', False)) is not bool:
             raise ValueError('Device buttons_enabled must be true or false')
+        if target.get('board', DEFAULT_BOARD) not in BOARDS:
+            raise ValueError('Unknown board: expected toronto-postcard or literary-clock')
         if target.get('buttons_enabled'):
+            if target.get('board', DEFAULT_BOARD) != DEFAULT_BOARD:
+                raise ValueError('Button views are currently supported only on toronto-postcard')
             control_key = target.get('control_identity_file')
             if not isinstance(control_key, str) or not control_key.strip():
                 raise ValueError('Buttons need a dedicated control_identity_file')

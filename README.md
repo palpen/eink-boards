@@ -19,19 +19,27 @@ Toronto Postcard is a weather and calendar board for the **Pimoroni Inky Impress
 
 The Pi runs `receiver/receive.py` as a restricted SSH command. It supports the original Python 3.9 / Inky 1.3.2 installation and the fresh-install guide’s Inky 2.7.0 environment.
 
-### Proposed structure for multiple boards
+### Assign layouts per display
 
-All enabled displays currently receive the same postcard. The proposed `board` setting would let each target choose a layout, such as `calendar` or `quote`, with `toronto-postcard` as the default for existing targets.
+Existing targets continue to use **toronto-postcard** (calendar, weather, and the daily quote). A target can opt into **literary-clock**, an offline clock face inspired by [the Author Clock](https://www.nordstrom.com/s/literary-clock-by-author-clock/8630231). It highlights the exact local minute in a book passage and credits the author and book. It never substitutes a nearby minute or an unrelated quote. The checkout on the Mac has a private, 1,440-entry corpus. Without the local corpus, only the built-in sample minutes show quotes; other minutes render a blank frame. The layout shows only the quote, author and book, with the exact time highlighted within the quote. Quote text scales to fit the panel.
 
-| Proposed location | Responsibility |
-| --- | --- |
-| `eink_boards/boards/` | One layout per board, starting with the existing Toronto postcard. Each layout declares its data needs and renders a frame for a supported panel. |
-| `eink_boards/sources/` | Calendar feeds, weather and the local daily quote. The publisher loads each required dataset once per run for displays with the same source settings. |
-| `eink_boards/drawing/` | The canvas, typography and reusable agenda, weather and quote drawing functions. A combined board composes these in its own layout. |
-| `eink_boards/publisher.py` | Select enabled targets, render once per distinct board and panel configuration, then deliver and record success or failure per display. |
-| `receiver/` | Validate and display frames for the physical panel, enforce the refresh cooldown and handle optional buttons. |
+Preview a matching excerpt without reading your calendar, loading config, or connecting to a Pi:
 
-The first migration test is a quote-only board that runs offline. With both boards enabled, a postcard source failure should leave quote delivery working. Keep previews per board and panel, acknowledgments per target, and the existing schedule and panel size. Preserve the postcard’s Today/Tomorrow button views and define the views for each new layout. A second panel type will need its own resolution and palette profile. A new layout on the existing panel should require no Pi deployment.
+```sh
+.venv/bin/python -m toronto_postcard.publisher --literary-preview /tmp/literary-clock.png --at 2026-11-30T18:00:00-05:00
+open /tmp/literary-clock.png
+```
+
+To switch one display on the publisher Mac, substitute its name from the first command:
+
+```sh
+.venv/bin/python -m toronto_postcard.devices --config config.json list
+.venv/bin/python -m toronto_postcard.devices --config config.json set-board desk-display literary-clock
+```
+
+Use `set-board desk-display toronto-postcard` to switch it back. The existing LaunchAgent picks up this choice on the next run, with no Pi reinstall or additional service. The default schedule is 30 minutes; the panel enforces a three-minute refresh cooldown, so this is not a minute-by-minute clock. The literary layout currently uses normal image delivery and does not support the postcard’s Today/Tomorrow buttons. The private corpus, `data/literary-clock-local.json`, is excluded from Git so third-party excerpts are not published with the code. It is a JSON array ordered from 00:00 to 23:59; each row has `minute`, `before`, `time_words`, `after`, `author`, `book`, and an HTTPS `source`. Catalog sources include [LitClock](https://github.com/kapoorankush/litclock/blob/master/NOTICE.md) and [Literature Clock](https://github.com/cdmoro/literature-clock/blob/main/THIRD_PARTY_NOTICES.md), with targeted replacements from book editions and publisher previews. The compilation license does not clear every included book excerpt for redistribution. Keep the corpus and its rendered frames private. It does not use the commercial Author Clock database.
+
+The publisher renders once per layout. Calendar and weather are fetched only if a selected enabled display uses the postcard; an error building one layout does not prevent delivery of the other. Previews are saved in the configured state directory as `toronto-postcard.png` and `literary-clock.png` when rendered. The existing `latest.png` favors the postcard when both are selected.
 
 ## Set up a publisher on another Mac
 

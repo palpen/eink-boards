@@ -78,14 +78,14 @@ class Canvas:
         self.image.putpalette([channel for rgb in COLORS for channel in rgb] + [0] * (768 - 21))
         self.draw = ImageDraw.Draw(self.image)
 
-    def text(self, x, y, value, size=18, family='sans', color=BLACK, width=None):
+    def text(self, x, y, value, size=18, family='sans', color=BLACK, width=None, *, anchor='lt'):
         value = ellipsis(value, width, family, size) if width else clean(value)
         f = font(family, size)
-        box = f.getbbox(value, anchor='lt')
-        if x + box[2] > 600 or y + box[3] > 448 or x < 0 or y < 0:
+        box = f.getbbox(value, anchor=anchor)
+        if x + box[2] > 600 or y + box[3] > 448 or x < 0 or y < 0 or y + box[1] < 0:
             raise ValueError('Text falls outside the panel')
         mask = Image.new('L', (600, 448))
-        ImageDraw.Draw(mask).text((x, y), value, font=f, fill=255, anchor='lt')
+        ImageDraw.Draw(mask).text((x, y), value, font=f, fill=255, anchor=anchor)
         self.image.paste(color, (0, 0), mask.point(lambda alpha: 255 if alpha >= 100 else 0))
 
     def rect(self, x, y, width, height, color):
