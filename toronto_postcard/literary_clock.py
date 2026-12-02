@@ -1,13 +1,14 @@
 """An offline clock face with attributed exact-minute book passages."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from functools import cache
 import json
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .render import BLACK, BLUE, Canvas, font
+from .night_quotes import night_quote
+from .render import BLACK, BLUE, WHITE, Canvas, font
 
 
 @dataclass(frozen=True)
@@ -127,16 +128,32 @@ QUOTE_HEIGHT = 317
 QUOTE_MAX_SIZE = 72
 
 
-def _fit_quote(parts):
+def _fit_quote(parts, available_height=QUOTE_HEIGHT, max_size=QUOTE_MAX_SIZE):
     """Use the largest size that fits the available width and height."""
-    for size in range(QUOTE_MAX_SIZE, 19, -1):
+    for size in range(max_size, 19, -1):
         lines = _lines(parts, size, QUOTE_WIDTH)
         step = size + max(7, round(size * 0.16))
         if lines:
             height = size + (len(lines) - 1) * step
-            if height <= QUOTE_HEIGHT:
+            if height <= available_height:
                 return lines, size, step, height
     raise ValueError('Literary passage does not fit the panel')
+
+
+def _draw_quote(c, parts, top=QUOTE_TOP, available_height=QUOTE_HEIGHT, max_size=QUOTE_MAX_SIZE):
+    lines, size, step, height = _fit_quote(parts, available_height, max_size)
+    top += (available_height - height) // 2
+    first_baseline = top - font('quote', size).getbbox('H', anchor='ls')[1]
+    for index, line in enumerate(lines):
+        for x, word, color in line:
+            c.text(QUOTE_LEFT + round(x), first_baseline + index * step,
+                   word, size, 'quote', color, anchor='ls')
+
+def _draw_attribution(c, author, book, top):
+    for y, value, size, family in [(top, author, 19, 'bold'), (top + 28, book, 16, 'quote')]:
+        while size > 12 and font(family, size).getlength(value) > QUOTE_WIDTH:
+            size -= 1
+        c.text(QUOTE_LEFT, y, value, size, family, width=QUOTE_WIDTH)
 
 
 def render_literary_clock(now: datetime):
@@ -147,18 +164,32 @@ def render_literary_clock(now: datetime):
     c = Canvas()
     if not passage:
         return c.image  # A missing exact minute never shows unrelated text.
-    parts = [('“' + passage.before, BLACK), (passage.time_words, BLUE),
-             (passage.after + '”', BLACK)]
-    lines, size, step, height = _fit_quote(parts)
-    top = QUOTE_TOP + (QUOTE_HEIGHT - height) // 2
-    first_baseline = top - font('quote', size).getbbox('H', anchor='ls')[1]
-    for index, line in enumerate(lines):
-        for x, word, color in line:
-            c.text(QUOTE_LEFT + round(x), first_baseline + index * step,
-                   word, size, 'quote', color, anchor='ls')
-    for y, value, size, family in [(371, passage.author, 19, 'bold'),
-                                   (399, passage.book, 16, 'quote')]:
-        while size > 12 and font(family, size).getlength(value) > QUOTE_WIDTH:
-            size -= 1
-        c.text(QUOTE_LEFT, y, value, size, family, width=QUOTE_WIDTH)
+    _draw_quote(c, [('“' + passage.before, BLACK), (passage.time_words, BLUE),
+                    (passage.after + '”', BLACK)])
+    _draw_attribution(c, passage.author, passage.book, 371)
+    return c.image
+
+
+def clock_phase(now: datetime, slots: range | None) -> str:
+    if slots is None:
+        return 'clock'
+    minute = now.hour * 60 + now.minute
+    if not slots.start <= minute < slots.stop:
+        return 'quiet-hours'
+    return 'good-night' if minute >= slots[-1] else 'clock'
+
+
+def render_good_night(evening: date, wake_minute: int):
+    c = Canvas()
+    c.text(QUOTE_LEFT, 35, 'Good night', 49, 'serif', BLUE)
+    c.circle(510, 37, 41, 41, BLUE)
+    c.circle(523, 31, 38, 38, WHITE)
+    quote = night_quote(evening)
+    _draw_quote(c, [('“' + quote.text + '”', BLACK)], 104, 165, 41)
+    _draw_attribution(c, quote.author, quote.source, 288)
+    c.line(QUOTE_LEFT, 366, QUOTE_LEFT + QUOTE_WIDTH, 366, BLUE, 2)
+    morning = evening + timedelta(days=1)
+    c.text(QUOTE_LEFT, 393, 'Next refresh', 18, 'bold')
+    label = f'{morning:%a, %b} {morning.day} · {clock_label(wake_minute)}'
+    c.text(QUOTE_LEFT + QUOTE_WIDTH, 388, label, 24, 'sans', BLUE, anchor='rt')
     return c.image

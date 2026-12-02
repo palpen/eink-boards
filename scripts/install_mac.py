@@ -17,7 +17,8 @@ LEGACY_LABEL = 'local.toronto-postcard.publisher'
 BUTTON_LABEL = 'local.toronto-postcard.buttons'
 sys.path.insert(0, str(ROOT))
 
-from toronto_postcard.configuration import BOARDS, DEFAULT_BOARD, load_config, publisher_interval
+from toronto_postcard.configuration import (BOARDS, DEFAULT_BOARD, LITERARY_CLOCK,
+                                            literary_clock_slots, load_config, publisher_interval)
 
 
 def confirmed_delivery(line, enabled):
@@ -53,7 +54,8 @@ def old_checkout_link():
 
 
 def publisher_jobs(config, settings, python, home, logs):
-    split = bool(settings.get('publisher_intervals_seconds'))
+    clock_slots = literary_clock_slots(settings)
+    split = bool(settings.get('publisher_intervals_seconds')) or clock_slots is not None
     jobs = {}
     for board in BOARDS if split else (None,):
         primary = board in (None, DEFAULT_BOARD)
@@ -68,7 +70,22 @@ def publisher_jobs(config, settings, python, home, logs):
             'StandardOutPath': str(logs / (stem + '.log')),
             'StandardErrorPath': str(logs / (stem + '-error.log')),
             'EnvironmentVariables': {'PYTHONUNBUFFERED': '1', 'PYTHONPATH': str(ROOT)}}
+        if board == LITERARY_CLOCK and clock_slots is not None:
+            del jobs[label]['StartInterval']
+            jobs[label]['RunAtLoad'] = False
+            jobs[label]['StartCalendarInterval'] = [
+                {'Hour': minute // 60, 'Minute': minute % 60} for minute in clock_slots]
     return jobs
+
+
+def describe_schedule(job):
+    if 'StartInterval' in job:
+        return f"every {job['StartInterval'] / 60:g} minutes"
+    times = job['StartCalendarInterval']
+    first, second, last = times[0], times[1], times[-1]
+    step = (second['Hour'] - first['Hour']) * 60 + second['Minute'] - first['Minute']
+    return (f"every {step} minutes from {first['Hour']:02d}:{first['Minute']:02d} "
+            f"through {last['Hour']:02d}:{last['Minute']:02d} local time")
 
 
 def replace_publisher_jobs(folder, config, domain, jobs, state):
@@ -93,14 +110,19 @@ def replace_publisher_jobs(folder, config, domain, jobs, state):
             active.add(label)
         elif result.returncode != 113 and b'Could not find service' not in result.stderr:
             result.check_returncode()
+    unchanged = {label for label in active & jobs.keys() if plistlib.loads(saved[label]) == jobs[label]}
+    if unchanged == jobs.keys() == saved.keys():
+        return
     stopped, attempted = set(), set()
     try:
-        for label in (label for label in labels if label in active):
+        for label in (label for label in labels if label in active and label not in unchanged):
             subprocess.run(['launchctl', 'bootout', domain + '/' + label], check=True)
             stopped.add(label)
         # No prior layout-specific hash should suppress the first refresh after a switch.
         (state / 'delivered.json').unlink(missing_ok=True)
         for label, job in jobs.items():
+            if label in unchanged:
+                continue
             write_plist(paths[label], plistlib.dumps(job))
             attempted.add(label)
             subprocess.run(['launchctl', 'bootstrap', domain, str(paths[label])], check=True)
@@ -149,7 +171,7 @@ def main(argv=None):
     if args.dry_run:
         for label, job in jobs.items():
             scope = job['ProgramArguments'][-1] if len(job['ProgramArguments']) == 7 else 'all layouts'
-            print(f"{label}: {scope} every {job['StartInterval']} seconds")
+            print(f"{label}: {scope} {describe_schedule(job)}")
         return
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not python.is_file():
@@ -187,7 +209,7 @@ def main(argv=None):
         path.write_bytes(plistlib.dumps(job))
         subprocess.run(['launchctl', 'bootstrap', domain, str(path)], check=True)
     for label, spec in jobs.items():
-        print(f"Installed {label} (every {spec['StartInterval'] / 60:g} minutes while this user is logged in)", flush=True)
+        print(f"Installed {label} ({describe_schedule(spec)} while this user is logged in)", flush=True)
     legacy_service = domain + '/' + LEGACY_LABEL
     if migrating:
         try:

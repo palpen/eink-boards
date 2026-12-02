@@ -360,6 +360,19 @@ class PublishingTests(unittest.TestCase):
                 self.assertEqual(link.is_symlink(), result != 'displayed')
                 self.assertEqual((agents / (installer.LABEL + '.plist')).exists(), result == 'displayed')
 
+    def test_literary_waking_hours_install_only_daytime_calendar_triggers(self):
+        root = Path('/example')
+        settings = {'publisher_intervals_seconds': {'literary-clock': 300},
+                    'literary_clock_waking_hours': {'start': '06:30', 'end': '23:00'}}
+        jobs = installer.publisher_jobs(root/'config.json', settings, root/'python', root, root)
+        clock = jobs[installer.LABEL + '.literary-clock']
+        self.assertFalse(clock['RunAtLoad'])
+        self.assertNotIn('StartInterval', clock)
+        times = [t['Hour'] * 60 + t['Minute'] for t in clock['StartCalendarInterval']]
+        self.assertEqual(times, list(range(390, 1380, 5)))
+        self.assertEqual(jobs[installer.LABEL]['StartInterval'], 1800)
+        self.assertNotIn('StartCalendarInterval', jobs[installer.LABEL])
+
     def test_installer_uses_saved_schedule(self):
         for interval in (1800, 3600):
             with self.subTest(interval=interval), tempfile.TemporaryDirectory() as directory:
@@ -436,6 +449,13 @@ class IndependentInstallTests(unittest.TestCase):
                 self.assertEqual(active[secondary]['StartInterval'], 300)
                 self.assertEqual(active[secondary]['ProgramArguments'][-2:], ['--board', 'literary-clock'])
                 self.assertNotEqual(active[primary]['StandardOutPath'], active[secondary]['StandardOutPath'])
+                running_postcard = active[primary]
+                settings = json.loads(config.read_text())
+                settings['literary_clock_waking_hours'] = {'start': '06:30', 'end': '23:00'}
+                config.write_text(json.dumps(settings))
+                installer.main()
+                self.assertIs(active[primary], running_postcard)
+                self.assertEqual(len(active[secondary]['StartCalendarInterval']), 198)
                 config.write_text('{}')
                 installer.main()
                 self.assertEqual(active, {primary: before})

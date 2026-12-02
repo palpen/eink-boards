@@ -125,7 +125,22 @@ A nonempty `publisher_intervals_seconds` creates a separate LaunchAgent for each
 .venv/bin/python -m toronto_postcard.publisher --config config.json --board literary-clock --preview-only
 ```
 
-The dry run lists planned jobs without installing or refreshing anything. Omit `--preview-only` to publish that layout once. Use `local.eink-boards.publisher.literary-clock` for `launchctl print`, `kickstart`, or `bootout` on the Literary Clock job. To restore one shared schedule, remove `publisher_intervals_seconds` (or set it to `{}`) and rerun the installer. Finish any migration from the old checkout on one shared schedule first.
+The dry run lists planned jobs without installing or refreshing anything. Omit `--preview-only` to publish that layout once. Use `local.eink-boards.publisher.literary-clock` for `launchctl print`, `kickstart`, or `bootout` on the Literary Clock job. To restore one shared schedule, remove the per-layout intervals and any clock waking hours, then rerun the installer. Finish any migration from the old checkout on one shared schedule first.
+
+### Literary Clock waking hours
+
+To run the clock every five minutes during the day, add these top-level fields to the publisher's private `config.json` and rerun `.venv/bin/python scripts/install_mac.py`.
+
+```json
+{
+  "publisher_intervals_seconds": {"literary-clock": 300},
+  "literary_clock_waking_hours": {"start": "06:30", "end": "23:00"}
+}
+```
+
+The clock uses local wall-clock slots. Set the Mac and publisher to the same time zone. In this example, the first book passage appears at the 6:30 a.m. refresh. The 10:55 p.m. slot sends **Good night**, an attributed nighttime passage, and the date and time of the next morning's refresh. Fifteen book excerpts rotate by local date. The panel holds that image overnight. A late wake or manual run during quiet hours skips delivery, including when publishing both layouts together. If the Mac or Pi misses bedtime entirely, the panel holds its last successful frame until morning.
+
+The postcard keeps its own schedule. Remove `literary_clock_waking_hours` and reinstall to restore overnight clock refreshes.
 
 ## Operations
 

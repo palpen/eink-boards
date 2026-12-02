@@ -15,6 +15,30 @@ def publisher_interval(config, board=None):
         board, config.get('publish_interval_seconds', 1800))
 
 
+def literary_clock_slots(config):
+    """Local wall-clock minutes, from the morning frame through the bedtime frame."""
+    if 'literary_clock_waking_hours' not in config:
+        return None
+    hours = config['literary_clock_waking_hours']
+    if not isinstance(hours, dict) or set(hours) != {'start', 'end'}:
+        raise ValueError('literary_clock_waking_hours needs start and end in HH:MM')
+    minutes = []
+    for key in ('start', 'end'):
+        value = hours[key]
+        if not isinstance(value, str) or not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', value):
+            raise ValueError(f'Invalid literary clock {key} time (expected HH:MM)')
+        hour, minute = map(int, value.split(':'))
+        minutes.append(hour * 60 + minute)
+    interval = publisher_interval(config, LITERARY_CLOCK)
+    if interval % 60:
+        raise ValueError('A literary clock wall-clock schedule needs a whole-minute interval')
+    start, end = minutes
+    slots = range(start, end, interval // 60)
+    if len(slots) < 2:
+        raise ValueError('The waking window needs a morning refresh and a later bedtime refresh')
+    return slots
+
+
 def validate_config(config):
     if not isinstance(config, dict):
         raise ValueError('Configuration must be an object')
@@ -26,6 +50,7 @@ def validate_config(config):
         raise ValueError('publisher_intervals_seconds must be an object keyed by board name')
     if any(type(value) is not int or value < MIN_PUBLISH_INTERVAL for value in intervals.values()):
         raise ValueError('Each publisher interval must be an integer of at least 180 seconds')
+    literary_clock_slots(config)
     targets = config.get('targets', [])
     if not isinstance(targets, list):
         raise ValueError('targets must be a list')

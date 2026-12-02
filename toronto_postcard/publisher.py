@@ -14,12 +14,16 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .configuration import BOARDS, DEFAULT_BOARD, publisher_interval, load_config
-from .literary_clock import render_literary_clock
+from .configuration import (BOARDS, DEFAULT_BOARD, LITERARY_CLOCK, literary_clock_slots,
+                            load_config, publisher_interval)
+from .literary_clock import clock_phase, render_good_night, render_literary_clock
 from .render import render, render_tomorrow
 from .sources import atomic_json, load_calendar, load_weather
 from .controls import VERSION, decode, fields, token, timestamp, read_json
 from .transport import exchange
+
+
+IMAGE_DELIVERY_TIMEOUT = 110
 
 
 def ssh_command(target, root, control=False):
@@ -94,6 +98,19 @@ def _save_preview(state, name, payload):
     temporary.replace(state / (name + '.png'))
 
 
+def _clock_skip_reason(now, slots, frame_phase):
+    phase = clock_phase(now, slots)
+    if 'quiet-hours' in (phase, frame_phase):
+        return 'quiet-hours'
+    minute = now.hour * 60 + now.minute
+    if phase != frame_phase or slots[-2] < minute < slots[-1]:
+        # A late daytime refresh could put the panel in cooldown for the bedtime slot.
+        return 'waiting-for-slot'
+    if (slots.stop - minute) * 60 - now.second <= IMAGE_DELIVERY_TIMEOUT:
+        return 'window-ending'
+    return None
+
+
 def run(config_path, push=True, target_names=None, *, board_scope=None):
     os.umask(0o077)
     root = config_path.resolve().parent
@@ -114,7 +131,10 @@ def run(config_path, push=True, target_names=None, *, board_scope=None):
         except BlockingIOError:
             print('Another refresh is already running', flush=True)
             return 75
-        now = datetime.now(ZoneInfo(config.get('timezone', 'America/Toronto')))
+        zone = ZoneInfo(config.get('timezone', 'America/Toronto'))
+        now = datetime.now(zone)
+        clock_slots = literary_clock_slots(config)
+        phase = clock_phase(now, clock_slots)
         buttons = any(t.get('buttons_enabled') for t in enabled)
         if buttons and push:
             attempts = state / 'button-fetch-attempt.json'
@@ -137,12 +157,19 @@ def run(config_path, push=True, target_names=None, *, board_scope=None):
                 if board == DEFAULT_BOARD:
                     payload, bundle_message, postcard_status = _postcard(config, root, state, now, buttons)
                     status.update(postcard_status)
+                elif phase == 'quiet-hours':
+                    status['boards'][board] = {'status': 'quiet-hours'}
+                    continue
+                elif phase == 'good-night':
+                    payload = _png(render_good_night(now.date(), clock_slots.start))
                 else:
                     payload = _png(render_literary_clock(now))
                 digest = hashlib.sha256(payload).hexdigest()
                 _save_preview(state, board, payload)
                 frames[board] = payload, digest
                 status['boards'][board] = {'image_sha256': digest, 'preview': board + '.png'}
+                if board == LITERARY_CLOCK:
+                    status['boards'][board]['frame'] = phase
             except Exception as exc:
                 errors[board] = type(exc).__name__
                 status['boards'][board] = {'error': errors[board]}
@@ -154,7 +181,8 @@ def run(config_path, push=True, target_names=None, *, board_scope=None):
         delivered_file = state / 'delivered.json'
         # A display can change layouts. With isolated publisher state, only the
         # receiver knows which frame is on it; never skip based on an old local hash.
-        use_local_cache = board_scope is None and not config.get('publisher_intervals_seconds')
+        use_local_cache = (board_scope is None and clock_slots is None
+                           and not config.get('publisher_intervals_seconds'))
         delivered = json.loads(delivered_file.read_text()) if use_local_cache and delivered_file.is_file() else {}
         for target in selected:
             name = target['name']
@@ -162,8 +190,14 @@ def run(config_path, push=True, target_names=None, *, board_scope=None):
             delivery_key = '|'.join([name, target['host'], target['user'], str(target.get('port', 22))])
             result = {'name': name, 'board': board}
             payload, digest = frames.get(board, (None, None))
+            # A shared run can spend time sending another board before reaching the clock.
+            skip_reason = None
+            if push and board == LITERARY_CLOCK and clock_slots is not None:
+                skip_reason = _clock_skip_reason(datetime.now(zone), clock_slots, phase)
             if not target.get('enabled', True):
                 result['status'] = 'disabled'
+            elif skip_reason or (board == LITERARY_CLOCK and phase == 'quiet-hours'):
+                result['status'] = skip_reason or 'quiet-hours'
             elif board in errors:
                 result.update(status='error', error=errors[board])
                 failures += 1
@@ -183,7 +217,8 @@ def run(config_path, push=True, target_names=None, *, board_scope=None):
                         status['targets'].append(result)
                         continue
                     command = ssh_command(target, root)
-                    response = subprocess.run(command, input=payload, capture_output=True, timeout=110, check=True)
+                    response = subprocess.run(command, input=payload, capture_output=True,
+                                              timeout=IMAGE_DELIVERY_TIMEOUT, check=True)
                     ack = json.loads(response.stdout)
                     if ack.get('status') not in ('displayed', 'unchanged') or ack.get('sha256') != digest:
                         raise ValueError('Receiver did not acknowledge this image')

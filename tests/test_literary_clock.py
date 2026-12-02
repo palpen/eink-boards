@@ -1,6 +1,6 @@
 """Checks for the offline clock and per-display publisher selection."""
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import hashlib
 import io
 import json
@@ -13,8 +13,9 @@ from zoneinfo import ZoneInfo
 
 from receiver.receive import validate
 from toronto_postcard import devices, literary_clock, publisher
-from toronto_postcard.configuration import validate_config
+from toronto_postcard.configuration import literary_clock_slots, validate_config
 from toronto_postcard.literary_clock import PASSAGES, clock_label, passage_at, render_literary_clock
+from toronto_postcard.night_quotes import NIGHT_QUOTES, night_quote
 
 
 def target(name, **settings):
@@ -27,6 +28,97 @@ def when(hour, minute):
 
 
 class ClockTests(unittest.TestCase):
+    hours = {'publisher_intervals_seconds': {'literary-clock': 300},
+             'literary_clock_waking_hours': {'start': '06:30', 'end': '23:00'}}
+
+    def test_every_bedtime_card_fits_and_uses_one_quote_per_evening(self):
+        first = date(2026, 12, 31)
+        dates = [first + timedelta(days=i) for i in range(len(NIGHT_QUOTES))]
+        self.assertEqual(len({night_quote(day).text for day in dates}), len(dates))
+        self.assertEqual(night_quote(first), night_quote(first + timedelta(days=len(dates))))
+        for day in dates:
+            frame = literary_clock.render_good_night(day, 390)
+            self.assertEqual(validate(publisher._png(frame)).size, (600, 448))
+        with patch.object(literary_clock, 'Canvas') as canvas:
+            literary_clock.render_good_night(first, 390)
+        text = [call.args[2] for call in canvas.return_value.text.call_args_list]
+        for value in ('Good night', night_quote(first).author, night_quote(first).source,
+                      'Next refresh', 'Fri, Jan 1 · 6:30 AM'):
+            self.assertIn(value, text)
+
+    def test_clock_schedule_validates_and_quiet_hours_cover_both_dst_folds(self):
+        for overrides in ({'literary_clock_waking_hours': {'start': '06:60', 'end': '23:00'}},
+                          {'literary_clock_waking_hours': {'start': '23:00', 'end': '06:30'}},
+                          {'literary_clock_waking_hours': {'start': '06:30'}},
+                          {'publisher_intervals_seconds': {'literary-clock': 301}}):
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                validate_config({**self.hours, **overrides})
+        slots = literary_clock_slots(self.hours)
+        zone = ZoneInfo('America/Toronto')
+        for fold in (0, 1):
+            repeated_hour = datetime(2026, 11, 1, 1, 30, tzinfo=zone, fold=fold)
+            self.assertEqual(literary_clock.clock_phase(repeated_hour, slots), 'quiet-hours')
+        self.assertEqual(literary_clock.clock_phase(datetime(2026, 3, 8, 6, 30, tzinfo=zone), slots), 'clock')
+
+    def test_last_slot_sends_night_card_and_quiet_runs_preserve_it_until_morning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.json'
+            config.write_text(json.dumps({**self.hours, 'targets': [target('clock', board='literary-clock')]}))
+            state = config.parent / '.state/publishers/literary-clock'
+
+            def acknowledge(command, **kw):
+                digest = hashlib.sha256(kw['input']).hexdigest()
+                reply = json.dumps({'status': 'displayed', 'sha256': digest}).encode()
+                return subprocess.CompletedProcess(command, 0, reply)
+
+            with patch.object(publisher, 'datetime') as time, \
+                 patch.object(publisher.subprocess, 'run', side_effect=acknowledge) as deliver, \
+                 patch('sys.stdout', new_callable=io.StringIO):
+                time.now.return_value = when(22, 55)
+                expected = publisher._png(literary_clock.render_good_night(when(22, 55).date(), 390))
+                self.assertEqual(publisher.run(config, board_scope='literary-clock'), 0)
+                self.assertEqual(deliver.call_args.kwargs['input'], expected)
+                for hour, minute in [(23, 0), (23, 59), (0, 0), (6, 29)]:
+                    time.now.return_value = when(hour, minute)
+                    with patch.object(publisher, 'render_literary_clock') as clock, \
+                         patch.object(publisher, 'render_good_night') as night:
+                        self.assertEqual(publisher.run(config, board_scope='literary-clock'), 0)
+                        night.assert_not_called()
+                        clock.assert_not_called()
+                    result = json.loads((state / 'status.json').read_text())['targets'][0]
+                    self.assertEqual(result['status'], 'quiet-hours')
+                    self.assertEqual((state / 'literary-clock.png').read_bytes(), expected)
+                self.assertEqual(deliver.call_count, 1)
+                time.now.return_value = when(6, 30)
+                self.assertEqual(publisher.run(config, board_scope='literary-clock'), 0)
+                self.assertEqual(deliver.call_count, 2)
+                self.assertNotEqual(deliver.call_args.kwargs['input'], expected)
+
+    def test_slow_postcard_or_late_wake_cannot_send_clock_across_cutoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.json'
+            config.write_text(json.dumps({**self.hours, 'targets': [
+                target('postcard'), target('clock', board='literary-clock')]}))
+            payload = b'fixture-postcard'
+            reply = json.dumps({'status': 'displayed', 'sha256': hashlib.sha256(payload).hexdigest()})
+            ack = subprocess.CompletedProcess([], 0, reply.encode())
+            cases = [(when(22, 55), when(23, 0), 'quiet-hours'),
+                     (when(23, 5), when(23, 5), 'quiet-hours'),
+                     (when(22, 59), when(22, 59), 'window-ending'),
+                     (when(22, 54), when(22, 54), 'waiting-for-slot')]
+            for started, dispatched, status in cases:
+                with self.subTest(started=started, dispatched=dispatched), \
+                     patch.object(publisher, 'datetime') as time, \
+                     patch.object(publisher, '_postcard', return_value=(payload, None, {})), \
+                     patch.object(publisher.subprocess, 'run', return_value=ack) as send, \
+                     patch('sys.stdout', new_callable=io.StringIO):
+                    time.now.side_effect = [started, dispatched]
+                    self.assertEqual(publisher.run(config), 0)
+                    self.assertEqual(send.call_count, 1)
+                    self.assertIn('pi@postcard.local', send.call_args.args[0])
+                    targets = json.loads((config.parent / '.state/status.json').read_text())['targets']
+                    self.assertEqual([t['status'] for t in targets], ['displayed', status])
+
     def test_starter_selection_is_exact_and_never_carries_forward(self):
         with patch.object(literary_clock, 'LOCAL_CORPUS', Path('/nonexistent/literary-clock.json')):
             self.assertEqual(passage_at(when(18, 0)).time_words, 'six o’clock')
