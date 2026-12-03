@@ -20,6 +20,8 @@ FONT_FILES = {
     'rounded': (MAC / 'Arial Rounded Bold.ttf', LINUX / 'DejaVuSans-Bold.ttf'),
     'serif': (MAC / 'Georgia Bold.ttf', LINUX / 'DejaVuSerif-Bold.ttf'),
     'quote': (MAC / 'Georgia.ttf', LINUX / 'DejaVuSerif.ttf'),
+    'quote-italic': (MAC / 'Georgia Italic.ttf', LINUX / 'DejaVuSerif-Italic.ttf',
+                     LINUX / 'DejaVuSerif.ttf'),
     'mono': (MAC / 'Courier New Bold.ttf', LINUX / 'DejaVuSansMono-Bold.ttf'),
 }
 

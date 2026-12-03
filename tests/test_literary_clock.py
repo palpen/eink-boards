@@ -159,11 +159,18 @@ class ClockTests(unittest.TestCase):
         with patch.object(literary_clock, 'passage_at', return_value=passage), \
              patch.object(literary_clock, 'Canvas') as canvas:
             render_literary_clock(when(2, 31))
-        calls = [x.args for x in canvas.return_value.text.call_args_list]
+        draws = canvas.return_value.text.call_args_list
+        calls = [draw.args for draw in draws]
         self.assertEqual([x[2] for x in calls], ['“I', 'woke', 'at', '2:31', 'a.m.', '.”',
                                                   'Author', 'Book'])
         self.assertTrue(all(x[3] == literary_clock.QUOTE_MAX_SIZE for x in calls[:-2]))
-        self.assertEqual(calls[3][5], literary_clock.BLUE)
+        for i, draw in enumerate(calls[:-2]):
+            style = ('serif', literary_clock.RED) if i in (3, 4) else ('quote', literary_clock.BLACK)
+            self.assertEqual(draw[4:], style)
+        self.assertEqual(calls[-2][:2], (555, 379))
+        self.assertEqual(calls[-1][:2], (555, 404))
+        self.assertEqual(calls[-1][4], 'quote-italic')
+        self.assertTrue(all(draw.kwargs['anchor'] == 'rt' for draw in draws[-2:]))
         canvas.return_value.line.assert_not_called()
 
     def test_long_quote_shrinks_to_fit(self):

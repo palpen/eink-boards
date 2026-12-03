@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .night_quotes import night_quote
-from .render import BLACK, BLUE, WHITE, Canvas, font
+from .render import BLACK, BLUE, RED, WHITE, Canvas, font
 
 
 @dataclass(frozen=True)
@@ -89,11 +89,12 @@ def clock_label(minute: int) -> str:
     return f'{hour % 12 or 12}:{minute:02d} {"AM" if hour < 12 else "PM"}'
 
 
-def _lines(parts, size, width):
+def _lines(parts, size, width, *, bold_color=None):
     """Wrap a single paragraph, preserving emphasis across line breaks."""
     import re
 
     face = font('quote', size)
+    bold_faces = {bold_color: font('serif', size)} if bold_color is not None else {}
     lines, line, used, space = [], [], 0.0, False
     gap = face.getlength(' ')
     for value, color in parts:
@@ -102,7 +103,7 @@ def _lines(parts, size, width):
                 space = True
                 continue
             # Punctuation can follow a highlighted run without a new space.
-            w = face.getlength(word)
+            w = bold_faces.get(color, face).getlength(word)
             if w > width:
                 return None
             if space and line:
@@ -128,10 +129,10 @@ QUOTE_HEIGHT = 317
 QUOTE_MAX_SIZE = 72
 
 
-def _fit_quote(parts, available_height=QUOTE_HEIGHT, max_size=QUOTE_MAX_SIZE):
+def _fit_quote(parts, available_height=QUOTE_HEIGHT, max_size=QUOTE_MAX_SIZE, *, bold_color=None):
     """Use the largest size that fits the available width and height."""
     for size in range(max_size, 19, -1):
-        lines = _lines(parts, size, QUOTE_WIDTH)
+        lines = _lines(parts, size, QUOTE_WIDTH, bold_color=bold_color)
         step = size + max(7, round(size * 0.16))
         if lines:
             height = size + (len(lines) - 1) * step
@@ -140,20 +141,29 @@ def _fit_quote(parts, available_height=QUOTE_HEIGHT, max_size=QUOTE_MAX_SIZE):
     raise ValueError('Literary passage does not fit the panel')
 
 
-def _draw_quote(c, parts, top=QUOTE_TOP, available_height=QUOTE_HEIGHT, max_size=QUOTE_MAX_SIZE):
-    lines, size, step, height = _fit_quote(parts, available_height, max_size)
+def _draw_quote(c, parts, top=QUOTE_TOP, available_height=QUOTE_HEIGHT, max_size=QUOTE_MAX_SIZE,
+               *, bold_color=None):
+    lines, size, step, height = _fit_quote(parts, available_height, max_size, bold_color=bold_color)
     top += (available_height - height) // 2
     first_baseline = top - font('quote', size).getbbox('H', anchor='ls')[1]
     for index, line in enumerate(lines):
         for x, word, color in line:
+            family = 'serif' if color == bold_color else 'quote'
             c.text(QUOTE_LEFT + round(x), first_baseline + index * step,
-                   word, size, 'quote', color, anchor='ls')
+                   word, size, family, color, anchor='ls')
 
-def _draw_attribution(c, author, book, top):
-    for y, value, size, family in [(top, author, 19, 'bold'), (top + 28, book, 16, 'quote')]:
+
+def _draw_attribution(c, author, book, top, *, right_aligned=False):
+    if right_aligned:
+        x, anchor = QUOTE_LEFT + QUOTE_WIDTH, 'rt'
+        items = [(top, author, 22, 'bold'), (top + 25, book, 19, 'quote-italic')]
+    else:
+        x, anchor = QUOTE_LEFT, 'lt'
+        items = [(top, author, 19, 'bold'), (top + 28, book, 16, 'quote')]
+    for y, value, size, family in items:
         while size > 12 and font(family, size).getlength(value) > QUOTE_WIDTH:
             size -= 1
-        c.text(QUOTE_LEFT, y, value, size, family, width=QUOTE_WIDTH)
+        c.text(x, y, value, size, family, width=QUOTE_WIDTH, anchor=anchor)
 
 
 def render_literary_clock(now: datetime):
@@ -164,9 +174,9 @@ def render_literary_clock(now: datetime):
     c = Canvas()
     if not passage:
         return c.image  # A missing exact minute never shows unrelated text.
-    _draw_quote(c, [('“' + passage.before, BLACK), (passage.time_words, BLUE),
-                    (passage.after + '”', BLACK)])
-    _draw_attribution(c, passage.author, passage.book, 371)
+    _draw_quote(c, [('“' + passage.before, BLACK), (passage.time_words, RED),
+                   (passage.after + '”', BLACK)], bold_color=RED)
+    _draw_attribution(c, passage.author, passage.book, 379, right_aligned=True)
     return c.image
 
 
