@@ -6,7 +6,8 @@ import re
 
 DEFAULT_BOARD = 'toronto-postcard'
 LITERARY_CLOCK = 'literary-clock'
-BOARDS = (DEFAULT_BOARD, LITERARY_CLOCK)
+LITERARY_WEATHER = 'literary-weather'
+BOARDS = (DEFAULT_BOARD, LITERARY_CLOCK, LITERARY_WEATHER)
 MIN_PUBLISH_INTERVAL = 180
 
 
@@ -69,7 +70,7 @@ def validate_config(config):
         if type(target.get('buttons_enabled', False)) is not bool:
             raise ValueError('Device buttons_enabled must be true or false')
         if target.get('board', DEFAULT_BOARD) not in BOARDS:
-            raise ValueError('Unknown board: expected toronto-postcard or literary-clock')
+            raise ValueError('Unknown board: expected one of ' + ', '.join(BOARDS))
         if target.get('buttons_enabled'):
             if target.get('board', DEFAULT_BOARD) != DEFAULT_BOARD:
                 raise ValueError('Button views are currently supported only on toronto-postcard')

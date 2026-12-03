@@ -1,6 +1,6 @@
 # E-Ink Boards
 
-Toronto Postcard is a weather and calendar board for the **Pimoroni Inky Impression 5.7-inch, seven-color, 600 × 448** display. The Mac fetches the data, keeps the calendar credentials, and sends rendered images to each Raspberry Pi over SSH.
+Toronto Postcard, Literary Clock and Literary Weather are layouts for the **Pimoroni Inky Impression 5.7-inch, seven-color, 600 × 448** display. The Mac fetches the data, keeps the calendar credentials, and sends rendered images to each Raspberry Pi over SSH.
 
 [Set up the Mac publisher](#set-up-a-publisher-on-another-mac) · [Prepare a new Pi](#prepare-a-new-pi) · [Reboot a working Pi](PI-RECOVERY.md#reboot-a-working-board) · [Optional four-button controls](BUTTONS.md)
 
@@ -39,7 +39,29 @@ To switch one display on the publisher Mac, substitute its name from the first c
 
 Use `set-board desk-display toronto-postcard` to switch it back. The scheduled publisher picks up the choice on its next run, with no Pi reinstall. The default schedule is 30 minutes; the panel enforces a three-minute refresh cooldown, so this is not a minute-by-minute clock. The literary layout currently uses normal image delivery and does not support the postcard’s Today/Tomorrow buttons. The private corpus, `data/literary-clock-local.json`, is excluded from Git so third-party excerpts are not published with the code. It is a JSON array ordered from 00:00 to 23:59; each row has `minute`, `before`, `time_words`, `after`, `author`, `book`, and an HTTPS `source`. Catalog sources include [LitClock](https://github.com/kapoorankush/litclock/blob/master/NOTICE.md) and [Literature Clock](https://github.com/cdmoro/literature-clock/blob/main/THIRD_PARTY_NOTICES.md), with targeted replacements from book editions and publisher previews. The compilation license does not clear every included book excerpt for redistribution. Keep the corpus and its rendered frames private. It does not use the commercial Author Clock database.
 
-The publisher renders once per layout. Calendar and weather are fetched only if a selected enabled display uses the postcard; an error building one layout does not prevent delivery of the other. Previews are saved in the configured state directory as `toronto-postcard.png` and `literary-clock.png` when rendered. The existing `latest.png` favors the postcard when both are selected.
+### Literary Weather
+
+**literary-weather** pairs current weather at the configured coordinates with a passage from a classic book. The passage fills the upper part of the display. The author and book sit above the divider, aligned right. Below it, the condition and temperature share a row with the local reading date and time on the right. The built-in [passage catalogue](toronto_postcard/weather_passages.py) links every excerpt to its chapter. Only the weather feed needs network access.
+
+The publisher checks precipitation and fog first. On a fair day, wind of 25 km/h or more, warm humid air (at least 20°C and 70% humidity), or dry air (30% humidity or less) can take precedence over the sky. Reported snowfall at 0–2°C is labeled **Likely wet snow**. Simultaneous liquid precipitation and snowfall are labeled **Rain and snow**. Each fresh reading draws from passages that fit the condition, season, daylight, temperature, wind and precipitation intensity. The publisher remembers displayed passages separately for each weather type. It chooses the most specific unseen match first, then returns to the least recently shown eligible passage. Retrying the same reading keeps its quote. Previews and failed deliveries do not consume a turn. Seasons follow the configured hemisphere. [Open-Meteo weather variables](https://open-meteo.com/en/docs)
+
+Preview it on the Mac, even before assigning a display:
+
+```sh
+.venv/bin/python -m toronto_postcard.publisher --config config.json --board literary-weather --preview-only
+open .state/publishers/literary-weather/literary-weather.png
+```
+
+To browse every passage by weather and season, build the gallery with simulated readings:
+
+```sh
+.venv/bin/python scripts/preview_literary_weather.py
+open .state/previews/literary-weather/index.html
+```
+
+To assign an image-only display, use `set-board desk-display literary-weather` with the device command above. If you already use separate publisher schedules, rerun `.venv/bin/python scripts/install_mac.py` once to register the new layout's job. It inherits the global refresh interval unless you set `publisher_intervals_seconds.literary-weather`.
+
+Each selected layout renders once. Only the postcard reads calendars. The postcard and Literary Weather share a weather reading when run together. A cached reading retains its timestamp and is labeled on the frame. When the weather cache expires during an outage, Literary Weather displays **Weather unavailable**. Previews use the board name as the PNG filename in the publisher’s state directory. The shared publisher’s `latest.png` favors the postcard when selected.
 
 ## Set up a publisher on another Mac
 

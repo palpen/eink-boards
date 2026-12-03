@@ -11,12 +11,14 @@ import re
 import subprocess
 import sys
 from datetime import datetime, timedelta
+from functools import cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .configuration import (BOARDS, DEFAULT_BOARD, LITERARY_CLOCK, literary_clock_slots,
+from .configuration import (BOARDS, DEFAULT_BOARD, LITERARY_CLOCK, LITERARY_WEATHER, literary_clock_slots,
                             load_config, publisher_interval)
 from .literary_clock import clock_phase, render_good_night, render_literary_clock
+from .literary_weather import match_weather, render_literary_weather
 from .render import render, render_tomorrow
 from .sources import atomic_json, load_calendar, load_weather
 from .controls import VERSION, decode, fields, token, timestamp, read_json
@@ -61,13 +63,13 @@ def source_stamp(state, filename, status, now, numeric=False):
     return stamp.isoformat()
 
 
-def _postcard(config, root, state, now, buttons):
+def _postcard(config, root, state, now, buttons, current_weather):
     payloads = {} if buttons else None
     if buttons:
         events, calendar_status = load_calendar(config, root, state, now, payloads=payloads)
     else:
         events, calendar_status = load_calendar(config, root, state, now)
-    weather, weather_status = load_weather(config, state, now)
+    weather, weather_status = current_weather()
     image = render(now, events, weather, calendar_status, weather_status, config.get('city', 'Toronto'))
     payload = _png(image)
     bundle_message = None
@@ -152,11 +154,31 @@ def run(config_path, push=True, target_names=None, *, board_scope=None):
         status = {'last_run': now.isoformat(), 'calendar': 'not-used', 'weather': 'not-used',
                   'event_count': 0, 'targets': [], 'boards': {}}
         bundle_message = None
+        rotation_file = state / 'weather-passage-history.json'
+        rotation = None
+
+        @cache
+        def current_weather():
+            return load_weather(config, state, now)
+
         for board in boards:
             try:
+                detail = {}
                 if board == DEFAULT_BOARD:
-                    payload, bundle_message, postcard_status = _postcard(config, root, state, now, buttons)
+                    payload, bundle_message, postcard_status = _postcard(
+                        config, root, state, now, buttons, current_weather)
                     status.update(postcard_status)
+                elif board == LITERARY_WEATHER:
+                    weather, weather_status = current_weather()
+                    rotation = read_json(rotation_file, limit=256 * 1024)
+                    reading = match_weather(weather, now, config.get('latitude', 43.6532), rotation)
+                    payload = _png(render_literary_weather(reading, weather, weather_status))
+                    status['weather'] = weather_status
+                    detail = {'weather': weather_status, 'condition': reading.label}
+                    if weather:
+                        detail['observed_at'] = reading.time.isoformat()
+                    if reading.passage:
+                        detail['source'] = reading.passage.source
                 elif phase == 'quiet-hours':
                     status['boards'][board] = {'status': 'quiet-hours'}
                     continue
@@ -167,7 +189,7 @@ def run(config_path, push=True, target_names=None, *, board_scope=None):
                 digest = hashlib.sha256(payload).hexdigest()
                 _save_preview(state, board, payload)
                 frames[board] = payload, digest
-                status['boards'][board] = {'image_sha256': digest, 'preview': board + '.png'}
+                status['boards'][board] = {'image_sha256': digest, 'preview': board + '.png', **detail}
                 if board == LITERARY_CLOCK:
                     status['boards'][board]['frame'] = phase
             except Exception as exc:
@@ -246,6 +268,9 @@ def run(config_path, push=True, target_names=None, *, board_scope=None):
                             pass
                     failures += 1
             status['targets'].append(result)
+        if rotation and any(t['board'] == LITERARY_WEATHER and t['status'] in ('displayed', 'unchanged')
+                            for t in status['targets']):
+            atomic_json(rotation_file, rotation)
         atomic_json(state / 'status.json', status)
         print(json.dumps(status), flush=True)
         return 1 if failures or errors else 0

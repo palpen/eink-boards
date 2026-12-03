@@ -174,7 +174,8 @@ def load_calendar(config, root, state, now, day=None, payloads=None):
 def fetch_weather(config):
     params = {"latitude": config["latitude"], "longitude": config["longitude"],
               "timezone": config["timezone"], "timeformat": "unixtime", "forecast_days": 2,
-              "current": "temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m",
+              "current": ("temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,"
+                          "relative_humidity_2m,rain,showers,snowfall"),
               "hourly": "temperature_2m,precipitation_probability",
               "daily": "temperature_2m_max,temperature_2m_min", "wind_speed_unit": "kmh"}
     url = "https://api.open-meteo.com/v1/forecast?" + requests.compat.urlencode(params)
@@ -186,7 +187,9 @@ def fetch_weather(config):
     index = min(range(len(hourly["time"])), key=lambda i: abs(hourly["time"][i] - current["time"]))
     return {"temperature": current["temperature_2m"], "feels_like": current["apparent_temperature"],
             "code": current["weather_code"], "is_day": bool(current["is_day"]),
-            "observed_at": current["time"], "high": daily["temperature_2m_max"][0],
+            "humidity": current.get("relative_humidity_2m"), "wind_kmh": current.get("wind_speed_10m"),
+            "rain_mm": current.get("rain"), "showers_mm": current.get("showers"),
+            "snowfall_cm": current.get("snowfall"), "observed_at": current["time"], "high": daily["temperature_2m_max"][0],
             "low": daily["temperature_2m_min"][0], "rain": hourly["precipitation_probability"][index],
             "hourly": list(zip(hourly["time"], hourly["temperature_2m"]))}
 

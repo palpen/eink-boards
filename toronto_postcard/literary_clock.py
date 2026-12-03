@@ -141,7 +141,7 @@ def _fit_quote(parts, available_height=QUOTE_HEIGHT, max_size=QUOTE_MAX_SIZE, *,
     raise ValueError('Literary passage does not fit the panel')
 
 
-def _draw_quote(c, parts, top=QUOTE_TOP, available_height=QUOTE_HEIGHT, max_size=QUOTE_MAX_SIZE,
+def draw_quote(c, parts, top=QUOTE_TOP, available_height=QUOTE_HEIGHT, max_size=QUOTE_MAX_SIZE,
                *, bold_color=None):
     lines, size, step, height = _fit_quote(parts, available_height, max_size, bold_color=bold_color)
     top += (available_height - height) // 2
@@ -153,7 +153,7 @@ def _draw_quote(c, parts, top=QUOTE_TOP, available_height=QUOTE_HEIGHT, max_size
                    word, size, family, color, anchor='ls')
 
 
-def _draw_attribution(c, author, book, top, *, right_aligned=False):
+def draw_attribution(c, author, book, top, *, right_aligned=False):
     if right_aligned:
         x, anchor = QUOTE_LEFT + QUOTE_WIDTH, 'rt'
         items = [(top, author, 22, 'bold'), (top + 25, book, 19, 'quote-italic')]
@@ -174,9 +174,9 @@ def render_literary_clock(now: datetime):
     c = Canvas()
     if not passage:
         return c.image  # A missing exact minute never shows unrelated text.
-    _draw_quote(c, [('“' + passage.before, BLACK), (passage.time_words, RED),
+    draw_quote(c, [('“' + passage.before, BLACK), (passage.time_words, RED),
                    (passage.after + '”', BLACK)], bold_color=RED)
-    _draw_attribution(c, passage.author, passage.book, 379, right_aligned=True)
+    draw_attribution(c, passage.author, passage.book, 379, right_aligned=True)
     return c.image
 
 
@@ -195,8 +195,8 @@ def render_good_night(evening: date, wake_minute: int):
     c.circle(510, 37, 41, 41, BLUE)
     c.circle(523, 31, 38, 38, WHITE)
     quote = night_quote(evening)
-    _draw_quote(c, [('“' + quote.text + '”', BLACK)], 104, 165, 41)
-    _draw_attribution(c, quote.author, quote.source, 288)
+    draw_quote(c, [('“' + quote.text + '”', BLACK)], 104, 165, 41)
+    draw_attribution(c, quote.author, quote.source, 288)
     c.line(QUOTE_LEFT, 366, QUOTE_LEFT + QUOTE_WIDTH, 366, BLUE, 2)
     morning = evening + timedelta(days=1)
     c.text(QUOTE_LEFT, 393, 'Next refresh', 18, 'bold')
